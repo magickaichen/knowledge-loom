@@ -1,3 +1,4 @@
+import { localGitEnvironment } from "./git.js";
 import { classifyFailure } from "./remote-failure.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,7 +16,7 @@ const DAY = 86_400_000;
 const RETRY = 300_000;
 
 function ancestor(root: string, older: string, newer: string): boolean {
-  const result = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { timeout: 10_000 });
+  const result = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 10_000 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare Git history");
   return result.status === 0;
 }
@@ -172,7 +173,7 @@ async function refresh(vault: LoadedVault, remote: string, branch: string, state
     if (JSON.stringify(updated) !== JSON.stringify(previous)) atomicWriteText(file, `${JSON.stringify(updated)}\n`);
     previous = updated;
   }
-  return { ...base, status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
+  return { ...base, ...(statusOnly ? { freshness: cached ? "cached" : "stale" } : {}), status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
 }
 
 export async function configureInbound(vault: LoadedVault, remote: string, branch: string, apply: boolean) {

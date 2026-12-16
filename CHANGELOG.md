@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.10.1
+
+### Fixed
+
+- Keep audits and explicit read-only requests local through activation with
+  `route --operation read-only`. Claude Read and Skill hooks now observe local state only.
+  Use the ordinary cooperative route for authorized release and inbound maintenance.
+- Prevent Git status from refreshing the index during an audit.
+- Clarify that the contract template opts into both explicit-only policies. Initializer defaults
+  and existing contracts are unchanged.
+
+Existing shared installations need updated skills and a fresh
+[setup](docs/runtime-maintenance.md#strict-read-only-work) to replace the external command and
+managed instructions. Verify both before starting a read-only operation.
+
 ## v0.10.0
 
 Codex and Claude Code now start vault activation on the first substantive request in a

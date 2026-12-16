@@ -78,14 +78,43 @@ SessionStart returns the routing block alone. An unreadable registry, invalid co
 resolution error yields the same output, so the notice never blocks a prompt. The notice is a
 reminder; the probe and route remain authoritative for vault selection.
 
+## Strict read-only work
+
+For an audit, standalone probe or resolution, or an explicit read-only request, add
+`--operation read-only` to every skill and project route from the first call through activation.
+Keep the same selector and registry. For example, before invoking the audit skill:
+
+```sh
+node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime codex --mode skill --operation read-only
+```
+
+Use only `access --status` for inbound status. A read-only result compares local HEAD with a
+previous observation. A stale observation or a missing check cannot establish remote currency.
+Use only trusted offline, read-only checkers and Git configuration. The runner disables optional
+Git writes and Git transport for audit checks. It cannot sandbox arbitrary external programs.
+The route reads cached advisories without taking maintenance locks or recovering interrupted
+updates. Assess them in memory, pause affected work and leave any pending assessment unresolved.
+Keep setup, status recovery, refresh and sync outside this operation. A normal access route may
+fetch, install or fast-forward even when no note edits were requested.
+
+Existing shared installations need **both** updated skills and the external command. Outside
+read-only work, preview and apply setup from the patched build using the matching installed
+source above. Update older skills through authorized release maintenance. Verify the external
+`--help` lists `read-only`, both managed blocks contain the flag, and the updated audit runner
+is installed. Start fresh sessions to verify the loaded instructions and hooks. Until then,
+stop strict work before invoking legacy routes or tools. A bundle update alone leaves old hooks
+and routing instructions active. No vault contract migration is required.
+
 ## Actual access and publication
 
 User instructions and startup context direct both runtimes to call the external command before
-retrieval. Claude's native `Read` tool also runs maintenance through PreToolUse when its canonical
+retrieval. Claude's native `Read` tool observes local state through PreToolUse when its canonical
 file belongs to the vault selected by the hook's project cwd and the default home registry.
 Unrelated reads and symlinks outside
 that vault do nothing. The native `Skill` tool checks the four exact Knowledge Loom skill names,
-including standalone invocation without a selected vault. This Skill hook checks releases only;
+including standalone invocation without a selected vault. Both hooks stay read-only because
+tool input alone cannot establish user intent.
+The Skill hook reads only local release information;
 the explicit route handles vault selection and access after the skill resolves its arguments.
 The hook returns separate release/vault
 state and leaves normal runtime permission checks intact. A busy writer or unavailable remote
@@ -99,7 +128,7 @@ node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime codex -
 node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime claude --mode project
 ```
 
-`skill` checks releases even for standalone init/audit/focus use without a selected vault. `project`
+By default, `skill` checks releases even for standalone use without a selected vault. `project`
 uses only an ancestor contract or registered project association; no applicable vault means no
 maintenance request. Pass `--selector` only for an explicitly selected vault and `--registry` for a
 supplied registry. Selection and governing authority validation precede maintenance work. The result
@@ -129,8 +158,8 @@ Release `installedVersion` is the disk version. `loadedVersion` remains `unknown
 can substantiate `--loaded-version VERSION`; an on-disk version is not loaded-version evidence.
 Routine updates do not require restart. When a verified advisory exists, the route returns
 `advisory-assessment-required` **before** access/integration or publication. The active authorized
-runtime assesses whether this operation is affected. Copy the returned `assessmentRequest` to a
-JSON file and add `proceed` and an evidence-backed `rationale`; retry with `--advisory-assessment PATH`.
+runtime assesses whether this operation is affected. For ordinary access or sync, copy the returned
+`assessmentRequest` to a JSON file and add `proceed` and an evidence-backed `rationale`; retry with `--advisory-assessment PATH`.
 Use `proceed: true` only for an unaffected operation. A false decision returns `advisory-paused`.
 The decision is bound to the canonical vault, operation, installed/loaded versions, and digest of
 the exact advisory evidence. A different operation or changed evidence requires another assessment.

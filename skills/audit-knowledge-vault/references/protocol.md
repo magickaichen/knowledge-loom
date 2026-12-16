@@ -157,6 +157,14 @@ context is lost.
 
 ## Prepare inbound access
 
+For an audit, a standalone probe or resolution, or an explicitly read-only request, keep the
+entire operation local, starting before activation. Use only observational maintenance and
+`access --status` on the selected root if status is needed. Report the age of cached evidence
+and any unknown remote state. Skip refresh, integration, installation, writes and publication.
+Stop if the installed tools cannot honor this boundary.
+
+For ordinary authorized retrieval:
+
 1. Resolve one vault using the applicable selection mode. Read its contract and instruction roots
    before the first inbound access of a vault activation; their policy governs whether the
    operation is authorized.

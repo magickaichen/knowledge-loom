@@ -30,9 +30,10 @@ policy, lifecycle, and failure behavior.
      when the user or invoking wrapper supplied one, and apply the protocol's selection failure
      behavior.
 3. Treat the returned canonical root as the only selected vault. Read its contract and instruction
-   roots, then follow **Prepare inbound access** with
+   roots. For audits and explicitly read-only work, use only `access <vault-path> --status --json`
+   and finish after retrieval. For ordinary work, follow **Prepare inbound access** with
    `node "<skill-root>/scripts/knowledge-loom.mjs" access <vault-path> --json` before ordinary
-   retrieval. Preserve an explicit read-only request. After integration, reload governing files and
+   retrieval. After integration, reload governing files and
    complete **Retrieve** using the updated knowledge. Carry degraded access state into claims that
    depend on remote freshness; use only context that materially affects the primary task.
 4. Evaluate **Write authorization** after the primary task. Enter **Distill** only when the selected

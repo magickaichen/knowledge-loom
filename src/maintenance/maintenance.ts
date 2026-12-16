@@ -89,6 +89,32 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   delete state.adopting;
 }
 export interface MaintenancePorts { releases?: ReleaseSource; now?: () => number; }
+const RELEASE_INTERVAL = 604_800_000;
+
+function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
+  return (installed.advisories ?? []).filter((advisory) => advisory.affectedVersions.includes(installed.installedVersion)
+    || (loadedVersion !== undefined && advisory.affectedVersions.includes(loadedVersion)));
+}
+
+// Even maintenance status can acquire locks and finish interrupted writes.
+export function inspectRelease(home: string, loadedVersion: string | undefined, now: number) {
+  const root = path.join(home, ".local/share/knowledge-loom");
+  const file = path.join(root, "state.json");
+  const base = { entryPoint: path.join(root, "maintenance.cjs"), loadedVersion: loadedVersion ?? "unknown" };
+  if (!fs.existsSync(file)) return { ...base, status: "not-bootstrapped", installedVersion: "unknown", advisories: [] };
+  const state = JSON.parse(fs.readFileSync(file, "utf8")) as State;
+  const current = fs.realpathSync(path.join(root, "current"));
+  const installed = state.pending?.bundle === current ? state.pending : state;
+  if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
+  const checked = installed.lastCheck;
+  const stale = state.checkRequested || state.recovery || state.attempt !== undefined
+    || (checked !== undefined && (now < checked || now - checked >= RELEASE_INTERVAL));
+  return {
+    ...base, status: "read-only", installedVersion: installed.installedVersion, installedRevision: installed.installedRevision,
+    advisories: applicableAdvisories(installed, loadedVersion), lastCheck: checked,
+    freshness: checked === undefined ? "unknown" : stale ? "stale" : "cached",
+  };
+}
 export async function maintain(options: MaintenanceOptions, ports: MaintenancePorts = {}): Promise<MaintenanceResult> {
   const root = path.join(fs.realpathSync(options.home), ".local", "share", "knowledge-loom");
   if (options.command !== "bootstrap" && !fs.existsSync(root)) return { status: "not-bootstrapped", installedVersion: "unknown", loadedVersion: options.loadedVersion ?? "unknown", entryPoint: path.join(root, "maintenance.cjs") };
@@ -183,7 +209,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       ...result(status, installed.installedVersion),
       restartRequired: false,
       installations: state.links,
-      advisories: (installed.advisories ?? []).filter((advisory) => advisory.affectedVersions.includes(installed.installedVersion) || (options.loadedVersion !== undefined && advisory.affectedVersions.includes(options.loadedVersion))),
+      advisories: applicableAdvisories(installed, options.loadedVersion),
       ...(installed.installedRevision ? { installedRevision: installed.installedRevision } : {}),
       ...(state.lastCheck !== undefined ? { lastCheck: state.lastCheck } : {}),
       ...(state.recovery ? { recovery: state.recovery } : {}),
@@ -200,7 +226,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   if (state.recovery && now < state.recovery.retryAt) return report("backoff");
   try {
-    if (!state.checkRequested && state.lastCheck !== undefined && now - state.lastCheck < 604_800_000) return report("not-due");
+    if (!state.checkRequested && state.lastCheck !== undefined && now - state.lastCheck < RELEASE_INTERVAL) return report("not-due");
     state.attempt = now;
     save(stateFile, state);
     const releases = ports.releases ?? githubReleases;

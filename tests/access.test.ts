@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -450,4 +451,69 @@ test("a connected lock owner receives complete output and the writer's failing e
   assert.equal(result.code, 7);
   assert.equal(result.stdout, "out".repeat(32768));
   assert.equal(result.stderr, "err".repeat(32768));
+});
+
+test("strict activation, native hooks and audit leave a behind checkout and due installation untouched", async (t) => {
+  const { runRuntime } = await import("../src/maintenance/runtime.ts");
+  const { root, a, b } = await enabledDevices(t);
+  const home = fs.realpathSync(root);
+  const setup = spawnSync(process.execPath, ["dist/maintenance.cjs", "setup", "--home", home, "--source", PACKAGE_ROOT, "--apply"], { encoding: "utf8" });
+  assert.equal(setup.status, 0, setup.stderr);
+  const registry = path.join(home, "registry.yaml");
+  assert.equal((await invoke(["register", "acme-work", b, "--registry", registry, "--apply"], b)).code, 0);
+  const state = path.join(home, ".local/state/knowledge-loom");
+  const now = 1_800_000_000_000;
+  let lookups = 0;
+  const ports = { cwd: b, now: () => now, releases: { async list() { lookups++; return []; }, async stage() { assert.fail("unexpected staging"); } } };
+  const route = (mode: string, time = now) => runRuntime("route", ["--home", home, "--runtime", "codex", "--mode", mode, "--operation", "read-only", "--registry", registry, "--selector", "acme-work"], { ...ports, now: () => time }) as Promise<any>;
+  const hook = async (tool_name: string, tool_input: unknown) => {
+    const result = await runRuntime("hook", ["--home", home, "--runtime", "claude"], { ...ports, hookInput: { hook_event_name: "PreToolUse", cwd: b, tool_name, tool_input } }) as any;
+    return JSON.parse(result.hookSpecificOutput.additionalContext);
+  };
+  const snapshot = () => fs.readdirSync(home, { recursive: true, encoding: "utf8" }).sort().map((name) => {
+    const file = path.join(home, name);
+    const stat = fs.lstatSync(file);
+    return [name, stat.mtimeMs, stat.isFile() ? createHash("sha256").update(fs.readFileSync(file)).digest("hex") : stat.isSymbolicLink() ? fs.readlinkSync(file) : null];
+  });
+  fs.writeFileSync(path.join(a, "remote.md"), "# Remote\n");
+  git(a, "add", "."); git(a, "commit", "-m", "Remote change"); git(a, "push");
+  const cold = snapshot();
+  assert.equal((await hook("Skill", { skill: "audit-knowledge-vault" })).release.status, "read-only");
+  assert.equal(lookups, 0);
+  assert.equal((await route("skill")).vault.status, "unverified");
+  assert.deepEqual(snapshot(), cold);
+
+  const index = path.join(b, "INDEX.md");
+  fs.appendFileSync(index, "dirty");
+  const args = ["access", b, "--state-dir", state, "--json"];
+  assert.equal(JSON.parse((await invoke(args, b)).stdout).status, "behind");
+  git(b, "restore", "INDEX.md");
+  fs.utimesSync(index, 1, 1); // A normal Git status would refresh the index.
+  const before = snapshot();
+  const read = await hook("Read", { file_path: index });
+  assert.equal(read.vault.status, "behind");
+  assert.equal(read.vault.check, "read-only");
+  assert.equal((await route("skill")).vault.status, "behind");
+  assert.equal((await route("project", now + 86_400_000)).vault.freshness, "stale");
+  assert.equal(JSON.parse((await invoke([...args, "--status"], b)).stdout).status, "behind");
+  const plain = await invoke(["access", b, "--state-dir", state, "--status"], b, now + 86_400_000);
+  assert.match(plain.stdout, /behind \(stale observation\)/);
+  const audit = await invoke(["audit", b, "--registry", registry, "--json"], b);
+  assert.equal(audit.code, 0, audit.stderr || audit.stdout);
+  assert.equal(lookups, 0);
+  assert.deepEqual(snapshot(), before);
+  const normal = await runRuntime("route", ["--home", home], ports) as any;
+  assert.equal(lookups, 1);
+  assert.equal(normal.vault.status, "integrated");
+  assert.equal(normal.vault.check, "cached");
+});
+
+test("audit does not refresh Git index timestamps", async (t) => {
+  const { a } = devices(t);
+  const file = path.join(a, ".git/index");
+  fs.utimesSync(path.join(a, "INDEX.md"), 1, 1);
+  const before = fs.readFileSync(file);
+  const result = await invoke(["audit", a, "--json"], a);
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  assert.ok(before.equals(fs.readFileSync(file)), "audit rewrote .git/index");
 });

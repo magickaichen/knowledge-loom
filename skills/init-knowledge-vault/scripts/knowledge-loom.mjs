@@ -7380,6 +7380,23 @@ import fs7 from "node:fs";
 import os5 from "node:os";
 import path7 from "node:path";
 
+// src/knowledge-loom/git.ts
+import { execFileSync } from "node:child_process";
+function localGitEnvironment() {
+  return { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+}
+function gitOutput(root, arguments_) {
+  try {
+    return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...arguments_], {
+      env: localGitEnvironment(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+  } catch {
+    return null;
+  }
+}
+
 // src/knowledge-loom/access.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -7696,21 +7713,6 @@ import crypto from "node:crypto";
 import fs3 from "node:fs";
 import os2 from "node:os";
 import path3 from "node:path";
-
-// src/knowledge-loom/git.ts
-import { execFileSync } from "node:child_process";
-function gitOutput(root, arguments_) {
-  try {
-    return execFileSync("git", ["-C", root, ...arguments_], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-  } catch {
-    return null;
-  }
-}
-
-// src/knowledge-loom/registry.ts
 function defaultRegistryPath() {
   return process.env.KNOWLEDGE_VAULT_REGISTRY ? path3.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY)) : path3.join(os2.homedir(), ".config", "knowledge-vault", "registry.yaml");
 }
@@ -8069,7 +8071,7 @@ function runLockedProcess(root, executable, args, trackWriter, {
 var DAY = 864e5;
 var RETRY = 3e5;
 function ancestor(root, older, newer) {
-  const result = spawnSync2("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
+  const result = spawnSync2("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare Git history");
   return result.status === 0;
 }
@@ -8225,7 +8227,7 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
 `);
     previous = updated;
   }
-  return { ...base, status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
+  return { ...base, ...statusOnly ? { freshness: cached ? "cached" : "stale" } : {}, status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
 }
 async function configureInbound(vault, remote, branch, apply) {
   validateAuthority(vault);
@@ -8417,6 +8419,7 @@ function executeAdapter(executable, arguments_, { cwd, timeoutMs }) {
     try {
       child = spawn2(executable, arguments_, {
         cwd,
+        env: localGitEnvironment(),
         shell: false,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
@@ -9231,8 +9234,9 @@ async function runCli(arguments_ = process.argv.slice(2), { cwd = process.cwd(),
       if (options.enable_inbound && options.status) throw new Error("--status cannot enable inbound access");
       if (options.enable_inbound && (!vault || !options.remote || !options.branch)) throw new Error("enabling inbound requires a vault, --remote and --branch");
       const result = options.enable_inbound && vault ? await configureInbound(vault, options.remote, options.branch, options.apply === true) : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true }) : { schema_version: 1, root: null, status: "not-applicable" };
+      const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
       stdout.write(options.json ? `${JSON.stringify(result)}
-` : `${result.status}${result.root ? ` ${result.root}` : ""}
+` : `${result.status}${qualifier}${result.root ? ` ${result.root}` : ""}
 `);
       return 0;
     }

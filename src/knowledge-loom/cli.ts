@@ -194,7 +194,8 @@ export async function runCli(
         ? await configureInbound(vault, options.remote!, options.branch!, options.apply === true)
         : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true })
           : { schema_version: 1, root: null, status: "not-applicable" };
-      stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status}${result.root ? ` ${result.root}` : ""}\n`);
+      const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
+      stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status}${qualifier}${result.root ? ` ${result.root}` : ""}\n`);
       return 0;
     }
 

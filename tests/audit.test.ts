@@ -436,3 +436,19 @@ test("privacy pattern rejects a symlinked prefix outside the vault", async (t) =
   fs.writeFileSync(vault.contractPath, renderContract(contract, vault.body));
   assert.ok((await auditVault(loadVault(root))).some((item) => item.code === "path.privacy-boundary" && item.path === "External/**"));
 });
+
+test("a declared checker inspecting Git status cannot refresh the index", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { root, registry, script } = contentCheckFixture(t, {
+    result: { status: "pass", validationDate: "2026-08-12", findings: [] },
+  });
+  fs.appendFileSync(script, 'import { execFileSync } from "node:child_process"; execFileSync("git", ["status", "--short"]);\n');
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  const index = path.join(root, ".git/index");
+  fs.utimesSync(path.join(root, "INDEX.md"), 1, 1);
+  const before = fs.readFileSync(index);
+  const findings = await auditVault(loadVault(root), { registryPath: registry });
+  assert.ok(findings.some((item) => item.code === "content-check.fictional-content-check.passed"));
+  assert.ok(before.equals(fs.readFileSync(index)), "checker refreshed the index");
+});
