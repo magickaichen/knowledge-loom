@@ -299,6 +299,10 @@ test("verified advisories return to the active runtime before vault operations a
   assert.equal(local.assessmentRequest.operation, "read-only");
   assert.equal(local.release.advisories[0].id, "example");
   await assert.rejects(runRuntime("route", [...strict, "--advisory-assessment", decision], ports), /assessment/);
+  const matching = path.join(home, "local-assessment.json");
+  fs.writeFileSync(matching, JSON.stringify({ ...local.assessmentRequest, proceed: true, rationale: "No inbound integration." }));
+  await assert.rejects(runRuntime("route", [...strict, "--advisory-assessment", matching], ports), /read-only/);
+  assert.equal((await runRuntime("route", strict, ports) as any).vault.status, "advisory-assessment-required");
   await assert.rejects(runRuntime("route", [...strict, "--operation", "sync"], ports), /operation/);
   const allowed = await runRuntime("route", ["--home", home, "--advisory-assessment", decision], ports) as any;
   assert.equal(allowed.vault.status, "not-enabled");

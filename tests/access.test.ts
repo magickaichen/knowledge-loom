@@ -502,6 +502,16 @@ test("strict activation, native hooks and audit leave a behind checkout and due 
   assert.equal(audit.code, 0, audit.stderr || audit.stdout);
   assert.equal(lookups, 0);
   assert.deepEqual(snapshot(), before);
+  git(b, "update-index", "--split-index");
+  const split = snapshot();
+  for (const command of ["probe", "resolve"]) assert.equal((await invoke([command, "--registry", registry], b)).code, 0);
+  assert.equal((await route("project")).vault.status, "behind");
+  assert.equal((await route("skill")).vault.status, "behind");
+  assert.equal((await hook("Read", { file_path: index })).vault.status, "behind");
+  assert.equal((await hook("Skill", { skill: "audit-knowledge-vault" })).release.status, "read-only");
+  assert.equal(JSON.parse((await invoke([...args, "--status"], b)).stdout).status, "behind");
+  assert.deepEqual(snapshot(), split);
+  assert.equal(lookups, 0);
   const normal = await runRuntime("route", ["--home", home], ports) as any;
   assert.equal(lookups, 1);
   assert.equal(normal.vault.status, "integrated");

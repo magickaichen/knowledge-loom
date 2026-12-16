@@ -9,6 +9,7 @@ export function gitOutput(root: string, arguments_: string[]): string | null {
     return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...arguments_], {
       env: localGitEnvironment(),
       encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
     });
   } catch {

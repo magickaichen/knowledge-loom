@@ -7,7 +7,9 @@
 - Keep audits and explicit read-only requests local through activation with
   `route --operation read-only`. Claude Read and Skill hooks now observe local state only.
   Use the ordinary cooperative route for authorized release and inbound maintenance.
-- Prevent Git status from refreshing the index during an audit.
+- Prevent Git status from refreshing the index during an audit. Report incomplete checks
+  for split indexes or failed Git inspection before running a declared checker.
+- Reject file-based advisory assessments on read-only routes.
 - Clarify that the contract template opts into both explicit-only policies. Initializer defaults
   and existing contracts are unchanged.
 

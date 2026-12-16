@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +9,7 @@ import YAML from "yaml";
 import { auditVault, matchesPath } from "../src/knowledge-loom/audit.ts";
 import { runDeclaredContentCheck } from "../src/knowledge-loom/content-checks.ts";
 import { isUnknownRecord, loadVault, renderContract } from "../src/knowledge-loom/contract.ts";
-import { copyFixture, FIXTURES, temporaryDirectory } from "./helpers.ts";
+import { copyFixture, FIXTURES, PACKAGE_ROOT, temporaryDirectory } from "./helpers.ts";
 
 interface ContentCheckFixtureOptions {
   result?: unknown;
@@ -438,7 +439,6 @@ test("privacy pattern rejects a symlinked prefix outside the vault", async (t) =
 });
 
 test("a declared checker inspecting Git status cannot refresh the index", async (t) => {
-  const { execFileSync } = await import("node:child_process");
   const { root, registry, script } = contentCheckFixture(t, {
     result: { status: "pass", validationDate: "2026-08-12", findings: [] },
   });
@@ -451,4 +451,103 @@ test("a declared checker inspecting Git status cannot refresh the index", async 
   const findings = await auditVault(loadVault(root), { registryPath: registry });
   assert.ok(findings.some((item) => item.code === "content-check.fictional-content-check.passed"));
   assert.ok(before.equals(fs.readFileSync(index)), "checker refreshed the index");
+});
+
+function packagedAudit(root: string, registry: string) {
+  const runner = path.join(PACKAGE_ROOT, "skills/audit-knowledge-vault/scripts/knowledge-loom.mjs");
+  const result = spawnSync(process.execPath, [runner, "audit", ".", "--registry", registry, "--json"], { cwd: root, encoding: "utf8" });
+  assert.equal(result.stderr, "");
+  return { status: result.status, codes: (JSON.parse(result.stdout) as { code: string }[]).map((item) => item.code) };
+}
+
+function gitAuditFixture(t: TestContext) {
+  const { root, registry, script } = contentCheckFixture(t, {
+    result: { status: "pass", validationDate: "2026-08-12", findings: [] },
+  });
+  const marker = path.join(path.dirname(root), "checker-ran");
+  fs.appendFileSync(script, `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Example", "-c", "user.email=example@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+  git(root, "init", "--quiet");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "Initial");
+  return { root, registry, marker, git };
+}
+
+test("packaged audit leaves split indexes untouched and skips the checker in both worktrees", (t) => {
+  const { root, registry, marker, git } = gitAuditFixture(t);
+  const linked = path.join(path.dirname(root), "linked");
+  git(root, "worktree", "add", "--quiet", "--detach", linked);
+  for (const cwd of [root, linked]) {
+    git(cwd, "update-index", "--split-index");
+    const directory = git(cwd, "rev-parse", "--absolute-git-dir");
+    const shared = fs.readdirSync(directory).filter((name) => name.startsWith("sharedindex.")).map((name) => path.join(directory, name));
+    assert.ok(shared.length);
+    for (const file of shared) fs.utimesSync(file, 1577865600, 1577865600);
+    const times = () => shared.map((file) => fs.statSync(file, { bigint: true }).mtimeNs);
+    const before = times();
+    const result = packagedAudit(cwd, registry);
+    assert.deepEqual(times(), before);
+    assert.equal(result.status, 1);
+    assert.ok(result.codes.includes("git.split-index"));
+    assert.equal(fs.existsSync(marker), false);
+    git(cwd, "update-index", "--no-split-index");
+    assert.equal(packagedAudit(cwd, registry).status, 0);
+    assert.equal(fs.existsSync(marker), true);
+    fs.unlinkSync(marker);
+  }
+});
+
+test("packaged audit distinguishes non-Git, empty and undiscoverable repositories", (t) => {
+  const home = temporaryDirectory(t);
+  const root = copyFixture("single-proactive", path.join(home, "vault"));
+  const registry = path.join(home, "registry.yaml");
+  assert.deepEqual(packagedAudit(root, registry), { status: 0, codes: [] });
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  const empty = packagedAudit(root, registry);
+  assert.equal(empty.status, 0);
+  assert.ok(empty.codes.includes("git.dirty"));
+  fs.renameSync(path.join(root, ".git"), path.join(home, "unavailable"));
+  fs.writeFileSync(path.join(root, ".git"), "gitdir: missing\n");
+  const broken = packagedAudit(root, registry);
+  assert.equal(broken.status, 1);
+  assert.ok(broken.codes.includes("git.discovery-failed"));
+});
+
+test("packaged audit reports tracked private paths and fails closed on corrupt Git indexes", (t) => {
+  const { root, registry, marker, git } = gitAuditFixture(t);
+  fs.mkdirSync(path.join(root, ".secrets"));
+  fs.writeFileSync(path.join(root, ".secrets/test"), "fictional");
+  git(root, "add", "-f", ".secrets/test");
+  const tracked = packagedAudit(root, registry);
+  assert.equal(tracked.status, 1);
+  assert.ok(tracked.codes.includes("privacy.tracked"));
+  git(root, "config", "status.showUntrackedFiles", "invalid");
+  const failedStatus = packagedAudit(root, registry);
+  assert.equal(failedStatus.status, 1);
+  assert.ok(failedStatus.codes.includes("git.status-failed"));
+  assert.ok(failedStatus.codes.includes("privacy.tracked"));
+  git(root, "config", "--unset", "status.showUntrackedFiles");
+  fs.writeFileSync(path.join(root, ".git/index"), "broken");
+  const corrupt = packagedAudit(root, registry);
+  assert.equal(corrupt.status, 1);
+  assert.ok(corrupt.codes.includes("git.tracked-files-failed"));
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("packaged audit guards split submodules before recursive Git status", (t) => {
+  const { root, registry, marker, git } = gitAuditFixture(t);
+  const child = path.join(root, "child");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", root, "child");
+  git(root, "commit", "-qm", "Add child");
+  git(child, "update-index", "--split-index");
+  const directory = git(child, "rev-parse", "--absolute-git-dir");
+  const shared = path.join(directory, fs.readdirSync(directory).find((name) => name.startsWith("sharedindex."))!);
+  fs.utimesSync(shared, 1, 1);
+  const result = packagedAudit(root, registry);
+  assert.equal(fs.statSync(shared).mtimeMs, 1000);
+  assert.equal(result.status, 1);
+  assert.ok(result.codes.includes("git.split-index"));
+  assert.equal(fs.existsSync(marker), false);
+  git(child, "update-index", "--no-split-index");
+  assert.equal(packagedAudit(root, registry).status, 0);
 });

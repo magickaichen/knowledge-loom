@@ -92,8 +92,13 @@ Use only `access --status` for inbound status. A read-only result compares local
 previous observation. A stale observation or a missing check cannot establish remote currency.
 Use only trusted offline, read-only checkers and Git configuration. The runner disables optional
 Git writes and Git transport for audit checks. It cannot sandbox arbitrary external programs.
+Git can update a shared index timestamp even with optional writes disabled. An active split
+index in the checkout or an initialized submodule therefore stops the audit with
+`git.split-index`. Failed Git inspection also leaves the audit incomplete. In either case the
+runner exits with an error before calling a declared checker. Keep the checkout unchanged.
 The route reads cached advisories without taking maintenance locks or recovering interrupted
 updates. Assess them in memory, pause affected work and leave any pending assessment unresolved.
+Read-only routes reject `--advisory-assessment` even when the file matches the current evidence.
 Keep setup, status recovery, refresh and sync outside this operation. A normal access route may
 fetch, install or fast-forward even when no note edits were requested.
 

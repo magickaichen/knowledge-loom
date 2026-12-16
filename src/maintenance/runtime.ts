@@ -158,6 +158,7 @@ async function setup(options: RuntimeOptions) {
   return { ...preview, status: "configured", verification: "external-command-only; runtime smoke required" };
 }
 async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly = false) {
+  if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
   const vault = releaseOnly ? undefined : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
   if (!vault && options.mode === "project") return { release: { status: "not-applicable" }, vault: { status: "not-applicable" } };

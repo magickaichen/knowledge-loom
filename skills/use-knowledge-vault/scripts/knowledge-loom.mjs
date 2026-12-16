@@ -7390,6 +7390,7 @@ function gitOutput(root, arguments_) {
     return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...arguments_], {
       env: localGitEnvironment(),
       encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"]
     });
   } catch {
@@ -8713,6 +8714,41 @@ function globPaths(root, patternValue) {
   const searchRoot = path6.join(root, ...prefix);
   return walk(searchRoot).filter((candidate) => matchesPath(patternValue, toPosixRelative(root, candidate)));
 }
+function auditIndexLayout(root) {
+  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"]);
+  const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
+  if (!directory || !indexPath || extra !== void 0) return "unavailable";
+  try {
+    const shared = fs6.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
+    if (!shared.length) return "ordinary";
+    const file = path6.resolve(root, indexPath);
+    if (!fs6.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
+    const index = fs6.readFileSync(file);
+    return shared.some((name) => index.includes(Buffer.from(name.slice("sharedindex.".length), "hex"))) ? "split" : "ordinary";
+  } catch {
+    return "unavailable";
+  }
+}
+function inspectTrackedFiles(root) {
+  const layout = auditIndexLayout(root);
+  if (layout === "split") return finding("error", "git.split-index", "Git checks incomplete: reading a split index would change its shared timestamp");
+  if (layout === "unavailable") return finding("error", "git.index-unavailable", "Git checks incomplete: cannot verify the index layout");
+  const output = gitOutput(root, ["ls-files", "--stage", "-z"]);
+  if (output === null) return finding("error", "git.tracked-files-failed", "Privacy check incomplete: cannot list tracked files");
+  const tracked = /* @__PURE__ */ new Set();
+  for (const entry of output.split("\0")) {
+    if (!entry) continue;
+    const relative = entry.slice(entry.indexOf("	") + 1);
+    tracked.add(relative);
+    if (!entry.startsWith("160000 ")) continue;
+    const child = resolveVaultPath(root, relative);
+    if (!child || child === canonicalPath(root)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
+    if (!fs6.existsSync(path6.join(child, ".git"))) continue;
+    const nested = inspectTrackedFiles(child);
+    if (!Array.isArray(nested)) return nested;
+  }
+  return [...tracked];
+}
 async function auditVault(vault, { registryPath } = {}) {
   const findings = validateContractData(vault.contract);
   const { root, contract } = vault;
@@ -8790,13 +8826,19 @@ async function auditVault(vault, { registryPath } = {}) {
   const isGit = Boolean(gitRoot) && canonicalPath(gitRoot) === canonicalPath(root);
   if (history.type === "git" && !isGit) findings.push(finding("error", "git.missing", "contract requires Git but root is not a Git repository"));
   if (history.type === "none" && isGit) findings.push(finding("warning", "git.unconfigured", "root is a Git repository but contract declares no history"));
-  if (isGit) {
-    const statusOutput = gitOutput(root, ["status", "--short"]);
-    if (statusOutput?.trim()) findings.push(finding("info", "git.dirty", "working tree has uncommitted changes"));
-    const trackedFilesOutput = gitOutput(root, ["ls-files"]);
-    for (const relative of (trackedFilesOutput ?? "").split(/\r?\n/).filter(Boolean)) {
-      for (const patternValue of validNeverTrack) {
-        if (matchesPath(patternValue, relative)) findings.push(finding("error", "privacy.tracked", `tracked path matches privacy rule \`${patternValue}\``, relative));
+  if (!isGit && fs6.lstatSync(path6.join(root, ".git"), { throwIfNoEntry: false })) {
+    findings.push(finding("error", "git.discovery-failed", "Git checks incomplete: cannot resolve the repository root"));
+  } else if (isGit || gitRoot && contract.content_checks) {
+    const tracked = inspectTrackedFiles(root);
+    if (!Array.isArray(tracked)) findings.push(tracked);
+    else if (isGit) {
+      const statusOutput = gitOutput(root, ["status", "--short"]);
+      if (statusOutput === null) findings.push(finding("error", "git.status-failed", "Git checks incomplete: cannot inspect working tree status"));
+      else if (statusOutput.trim()) findings.push(finding("info", "git.dirty", "working tree has uncommitted changes"));
+      for (const relative of tracked) {
+        for (const patternValue of validNeverTrack) {
+          if (matchesPath(patternValue, relative)) findings.push(finding("error", "privacy.tracked", `tracked path matches privacy rule \`${patternValue}\``, relative));
+        }
       }
     }
   }
