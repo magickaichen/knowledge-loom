@@ -1,5 +1,9 @@
 # Runtime maintenance verification
 
+This historical record predates v0.10.1. Native Read and Skill hooks now observe local state
+only. Use the [current routing instructions](runtime-maintenance.md#strict-read-only-work)
+for strict reads and authorized maintenance.
+
 This record covers [issue #47](https://github.com/magickaichen/knowledge-loom/issues/47), based on
 [the approved public-command boundary in #43](https://github.com/magickaichen/knowledge-loom/issues/43).
 The implementation branch started at `origin/main` commit `9d111ea` after fetching the merged

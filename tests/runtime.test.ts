@@ -64,6 +64,7 @@ test("setup rewrites a stale managed block between user instructions to the star
   for (const [index, runtime] of ["claude", "codex"].entries()) {
     const [, block] = /^Keep my guidance\.\n(<!-- knowledge-loom routing -->\n[\s\S]*<!-- \/knowledge-loom routing -->)\nKeep my closing guidance\.\n$/.exec(configured[index]!) ?? [];
     if (!block) assert.fail(configured[index]);
+    assert.match(block, /--operation read-only/);
     assert.match(block, /Run the matching route on every actual access/);
     assert.match(block, /Reread the contract and instruction roots before retrieval when the route reports vault status\s+integrated or release status\s+updated;/);
     assert.doesNotMatch(block, /Reread the resulting/);
@@ -127,7 +128,7 @@ test("external access works with an old skill and shares release/daily checks ac
   assert.equal(held.acquired, true);
   if (held.acquired) {
     const hook = held.value as { hookSpecificOutput: { additionalContext: string; permissionDecision?: string } };
-    assert.equal(JSON.parse(hook.hookSpecificOutput.additionalContext).vault.status, "busy");
+    assert.equal(JSON.parse(hook.hookSpecificOutput.additionalContext).vault.check, "read-only");
     assert.equal(hook.hookSpecificOutput.permissionDecision, undefined);
   }
   const cached = await access("claude"); assert.equal(cached.vault.check, "cached"); assert.equal(cached.release.status, "not-due"); assert.equal(lookups, 1);
@@ -143,6 +144,11 @@ test("external access works with an old skill and shares release/daily checks ac
   assert.match(fs.readFileSync(path.join(vault, "INDEX.md"), "utf8"), /Unfinished local work/);
   git(vault, "restore", "INDEX.md"); // Test-owned hunk only.
   now += 5 * 86_400_000;
+  const due = await access("codex", ["--mode", "skill", "--operation", "read-only"]);
+  assert.equal(due.release.freshness, "stale");
+  assert.equal(due.release.installedVersion, "0.7.0");
+  assert.equal(due.vault.status, "behind");
+  assert.equal(lookups, 1);
   await access("claude"); assert.equal(lookups, 2);
   const project = path.join(home, "project"); fs.mkdirSync(project);
   const { runCli } = await import("../src/knowledge-loom/cli.ts");
@@ -288,6 +294,16 @@ test("verified advisories return to the active runtime before vault operations a
   assert.equal(paused.release.advisories[0].id, "example");
   const decision = path.join(home, "assessment.json");
   fs.writeFileSync(decision, JSON.stringify({ ...paused.assessmentRequest, proceed: true, rationale: "This synthetic contract has no inbound integration; the advisory is inapplicable to this operation." }));
+  const strict = ["--home", home, "--operation", "read-only"];
+  const local = await runRuntime("route", strict, ports) as any;
+  assert.equal(local.assessmentRequest.operation, "read-only");
+  assert.equal(local.release.advisories[0].id, "example");
+  await assert.rejects(runRuntime("route", [...strict, "--advisory-assessment", decision], ports), /assessment/);
+  const matching = path.join(home, "local-assessment.json");
+  fs.writeFileSync(matching, JSON.stringify({ ...local.assessmentRequest, proceed: true, rationale: "No inbound integration." }));
+  await assert.rejects(runRuntime("route", [...strict, "--advisory-assessment", matching], ports), /read-only/);
+  assert.equal((await runRuntime("route", strict, ports) as any).vault.status, "advisory-assessment-required");
+  await assert.rejects(runRuntime("route", [...strict, "--operation", "sync"], ports), /operation/);
   const allowed = await runRuntime("route", ["--home", home, "--advisory-assessment", decision], ports) as any;
   assert.equal(allowed.vault.status, "not-enabled");
   await assert.rejects(runRuntime("route", ["--home", home, "--operation", "sync", "--advisory-assessment", decision], ports), /assessment/);
@@ -308,7 +324,7 @@ test("setup reports a busy maintenance owner without writing pending runtime con
     assert.equal(fs.existsSync(instruction), false);
   } finally { release(); await work; }
 });
-test("Claude native reads reach maintenance before retrieval even when the model skips the route", async (t) => {
+test("Claude native reads and skills observe local state without starting maintenance", async (t) => {
   const { runRuntime } = await import("../src/maintenance/runtime.ts");
   const { copyFixture } = await import("./helpers.ts");
   const home = fs.realpathSync(temporaryDirectory(t));
@@ -324,18 +340,19 @@ test("Claude native reads reach maintenance before retrieval even when the model
   assert.deepEqual(await invoke("Read", { file_path: link }), {});
   assert.equal(lookups, 0);
   const result = await invoke("Read", { file_path: path.join(vault, "INDEX.md") });
-  assert.equal(lookups, 1);
+  assert.equal(lookups, 0);
   assert.equal(result.hookSpecificOutput.hookEventName, "PreToolUse");
   assert.match(result.hookSpecificOutput.additionalContext, /"vault"/);
   assert.equal(result.hookSpecificOutput.permissionDecision, undefined); // Keep normal runtime permissions.
   await invoke("Read", { file_path: path.join(vault, "INDEX.md") });
-  assert.equal(lookups, 1);
+  assert.equal(lookups, 0);
   assert.deepEqual(await invoke("Bash", { command: "cat INDEX.md" }), {});
   const settings = JSON.parse(fs.readFileSync(path.join(home, ".claude/settings.json"), "utf8"));
   assert.ok(settings.hooks.PreToolUse.some((group: { matcher: string }) => group.matcher === "Read|Skill"));
   const standalone = await runRuntime("hook", ["--home", home, "--runtime", "claude"], { ...ports, hookInput: { hook_event_name: "PreToolUse", cwd: home, tool_name: "Skill", tool_input: { skill: "audit-knowledge-vault" } } }) as any;
   assert.equal(JSON.parse(standalone.hookSpecificOutput.additionalContext).vault.status, "not-applicable");
   assert.equal(JSON.parse((await invoke("Skill", { skill: "audit-knowledge-vault", args: "/explicit-other-vault" })).hookSpecificOutput.additionalContext).vault.status, "not-applicable");
+  assert.equal(lookups, 0);
   assert.deepEqual(await invoke("Skill", { skill: "unrelated-skill" }), {});
   fs.writeFileSync(path.join(vault, "KNOWLEDGE_VAULT.md"), "invalid contract");
   assert.equal((await invoke("Read", { file_path: path.join(vault, "INDEX.md") })).hookSpecificOutput.permissionDecision, "deny");

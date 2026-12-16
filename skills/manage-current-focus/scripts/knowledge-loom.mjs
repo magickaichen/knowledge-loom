@@ -7380,6 +7380,34 @@ import fs7 from "node:fs";
 import os5 from "node:os";
 import path7 from "node:path";
 
+// src/knowledge-loom/git.ts
+import { execFileSync } from "node:child_process";
+function localGitEnvironment(base = process.env) {
+  return { ...base, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+}
+function gitOutput(root, arguments_, env = process.env) {
+  try {
+    return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...arguments_], {
+      env: localGitEnvironment(env),
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+  } catch {
+    return null;
+  }
+}
+function submoduleGitEnvironment(parent, env) {
+  const names = gitOutput(parent, ["rev-parse", "--local-env-vars"], env)?.trim().split(/\r?\n/);
+  if (!names?.includes("GIT_INDEX_FILE") || !names.includes("GIT_DIR") || !names.includes("GIT_WORK_TREE")) return null;
+  const child = { ...env };
+  for (const name of names) {
+    if (name !== "GIT_CONFIG_PARAMETERS" && name !== "GIT_CONFIG_COUNT") delete child[name];
+  }
+  child.GIT_DIR = ".git";
+  return child;
+}
+
 // src/knowledge-loom/access.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -7696,21 +7724,6 @@ import crypto from "node:crypto";
 import fs3 from "node:fs";
 import os2 from "node:os";
 import path3 from "node:path";
-
-// src/knowledge-loom/git.ts
-import { execFileSync } from "node:child_process";
-function gitOutput(root, arguments_) {
-  try {
-    return execFileSync("git", ["-C", root, ...arguments_], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-  } catch {
-    return null;
-  }
-}
-
-// src/knowledge-loom/registry.ts
 function defaultRegistryPath() {
   return process.env.KNOWLEDGE_VAULT_REGISTRY ? path3.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY)) : path3.join(os2.homedir(), ".config", "knowledge-vault", "registry.yaml");
 }
@@ -8069,7 +8082,7 @@ function runLockedProcess(root, executable, args, trackWriter, {
 var DAY = 864e5;
 var RETRY = 3e5;
 function ancestor(root, older, newer) {
-  const result = spawnSync2("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
+  const result = spawnSync2("git", ["-C", root, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare Git history");
   return result.status === 0;
 }
@@ -8225,7 +8238,7 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
 `);
     previous = updated;
   }
-  return { ...base, status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
+  return { ...base, ...statusOnly ? { freshness: cached ? "cached" : "stale" } : {}, status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
 }
 async function configureInbound(vault, remote, branch, apply) {
   validateAuthority(vault);
@@ -8417,6 +8430,7 @@ function executeAdapter(executable, arguments_, { cwd, timeoutMs }) {
     try {
       child = spawn2(executable, arguments_, {
         cwd,
+        env: localGitEnvironment(),
         shell: false,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
@@ -8710,6 +8724,46 @@ function globPaths(root, patternValue) {
   const searchRoot = path6.join(root, ...prefix);
   return walk(searchRoot).filter((candidate) => matchesPath(patternValue, toPosixRelative(root, candidate)));
 }
+function auditIndexLayout(root, env) {
+  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"], env);
+  const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
+  if (!directory || !indexPath || extra !== void 0) return "unavailable";
+  try {
+    const shared = fs6.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
+    if (!shared.length) return "ordinary";
+    const file = path6.resolve(root, indexPath);
+    if (!fs6.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
+    const index = fs6.readFileSync(file);
+    return shared.some((name) => index.includes(Buffer.from(name.slice("sharedindex.".length), "hex"))) ? "split" : "ordinary";
+  } catch {
+    return "unavailable";
+  }
+}
+function inspectTrackedFiles(root, env = localGitEnvironment()) {
+  const layout = auditIndexLayout(root, env);
+  if (layout === "split") return finding("error", "git.split-index", "Git checks incomplete: reading a split index would change its shared timestamp");
+  if (layout === "unavailable") return finding("error", "git.index-unavailable", "Git checks incomplete: cannot verify the index layout");
+  const output = gitOutput(root, ["ls-files", "--stage", "-z"], env);
+  if (output === null) return finding("error", "git.tracked-files-failed", "Privacy check incomplete: cannot list tracked files");
+  const tracked = /* @__PURE__ */ new Set();
+  for (const entry of output.split("\0")) {
+    if (!entry) continue;
+    const relative = entry.slice(entry.indexOf("	") + 1);
+    tracked.add(relative);
+    if (!entry.startsWith("160000 ")) continue;
+    const child = resolveVaultPath(root, relative);
+    if (!child || child === canonicalPath(root)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
+    if (!fs6.existsSync(path6.join(child, ".git"))) continue;
+    const childEnv = submoduleGitEnvironment(root, env);
+    const top = childEnv && gitOutput(child, ["rev-parse", "--show-toplevel"], childEnv)?.trimEnd();
+    if (!childEnv || !top || canonicalPath(top) !== child) {
+      return finding("error", "git.submodule-unavailable", "Git checks incomplete: cannot verify the submodule checkout");
+    }
+    const nested = inspectTrackedFiles(child, childEnv);
+    if (!Array.isArray(nested)) return nested;
+  }
+  return [...tracked];
+}
 async function auditVault(vault, { registryPath } = {}) {
   const findings = validateContractData(vault.contract);
   const { root, contract } = vault;
@@ -8787,13 +8841,19 @@ async function auditVault(vault, { registryPath } = {}) {
   const isGit = Boolean(gitRoot) && canonicalPath(gitRoot) === canonicalPath(root);
   if (history.type === "git" && !isGit) findings.push(finding("error", "git.missing", "contract requires Git but root is not a Git repository"));
   if (history.type === "none" && isGit) findings.push(finding("warning", "git.unconfigured", "root is a Git repository but contract declares no history"));
-  if (isGit) {
-    const statusOutput = gitOutput(root, ["status", "--short"]);
-    if (statusOutput?.trim()) findings.push(finding("info", "git.dirty", "working tree has uncommitted changes"));
-    const trackedFilesOutput = gitOutput(root, ["ls-files"]);
-    for (const relative of (trackedFilesOutput ?? "").split(/\r?\n/).filter(Boolean)) {
-      for (const patternValue of validNeverTrack) {
-        if (matchesPath(patternValue, relative)) findings.push(finding("error", "privacy.tracked", `tracked path matches privacy rule \`${patternValue}\``, relative));
+  if (!isGit && fs6.lstatSync(path6.join(root, ".git"), { throwIfNoEntry: false })) {
+    findings.push(finding("error", "git.discovery-failed", "Git checks incomplete: cannot resolve the repository root"));
+  } else if (isGit || gitRoot && contract.content_checks) {
+    const tracked = inspectTrackedFiles(root);
+    if (!Array.isArray(tracked)) findings.push(tracked);
+    else if (isGit) {
+      const statusOutput = gitOutput(root, ["status", "--short"]);
+      if (statusOutput === null) findings.push(finding("error", "git.status-failed", "Git checks incomplete: cannot inspect working tree status"));
+      else if (statusOutput.trim()) findings.push(finding("info", "git.dirty", "working tree has uncommitted changes"));
+      for (const relative of tracked) {
+        for (const patternValue of validNeverTrack) {
+          if (matchesPath(patternValue, relative)) findings.push(finding("error", "privacy.tracked", `tracked path matches privacy rule \`${patternValue}\``, relative));
+        }
       }
     }
   }
@@ -9231,8 +9291,9 @@ async function runCli(arguments_ = process.argv.slice(2), { cwd = process.cwd(),
       if (options.enable_inbound && options.status) throw new Error("--status cannot enable inbound access");
       if (options.enable_inbound && (!vault || !options.remote || !options.branch)) throw new Error("enabling inbound requires a vault, --remote and --branch");
       const result = options.enable_inbound && vault ? await configureInbound(vault, options.remote, options.branch, options.apply === true) : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true }) : { schema_version: 1, root: null, status: "not-applicable" };
+      const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
       stdout.write(options.json ? `${JSON.stringify(result)}
-` : `${result.status}${result.root ? ` ${result.root}` : ""}
+` : `${result.status}${qualifier}${result.root ? ` ${result.root}` : ""}
 `);
       return 0;
     }

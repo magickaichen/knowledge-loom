@@ -18,7 +18,8 @@ From the active project directory, inspect
 `node "<skill-root>/scripts/knowledge-loom.mjs" resolve --help`, then run `resolve`, appending a
 selector only when one was supplied. Treat its returned canonical root as the only selected vault.
 Read its contract and instruction roots, then follow **Prepare inbound access** before loading the
-selected focus view and linked current notes. Preserve an explicit read-only request. After
+selected focus view and linked current notes. For explicit read-only work, use only
+`access <vault-path> --status --json` and the review branch. After
 integration, reload governing files before reasoning from the updated view. Stop vault work on
 any resolution error.
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { SKILLS, fingerprint, validateBundle } from "./bundle.js";
-import { maintain, type MaintenancePorts } from "./maintenance.js";
+import { inspectRelease, maintain, type MaintenancePorts } from "./maintenance.js";
 import { resolveApplicableSelection, resolveApplicableVault, resolveVault } from "../knowledge-loom/registry.js";
 import { synchronizeVault } from "../knowledge-loom/sync.js";
 import { accessVault, validateAuthority } from "../knowledge-loom/access.js";
@@ -30,6 +30,11 @@ function registryPath(options: RuntimeOptions): string { return options.registry
 function instructions(home: string, runtime: string): string {
   const command = `${quote(process.execPath)} ${quote(entry(home))} route --home ${quote(home)} --runtime ${runtime}`;
   return `${START}
+For audits, standalone probes/resolution and explicit read-only requests, append --operation read-only
+to each applicable route below from the first call through activation and every retry.
+Use access --status only. Before audit, verify the installed runner is v0.10.1 or later.
+Keep advisory decisions in memory for local reads. Pause affected work. Never retry with plain access,
+run sync, update, repair or write state during this operation. If unsupported, stop before access.
 Before each actual Knowledge Loom skill invocation (including standalone init/audit/focus), run:
 ${command} --mode skill
 Before retrieval for substantive work in an ancestor-vault or associated project, run:
@@ -37,7 +42,7 @@ ${command} --mode project
 Supply --selector only when explicitly selected by the user; use --registry for a supplied registry.
 Run the matching route on every actual access in this session, even after startup or cached access.
 Ordinary conversation requires no call. Read the structured release and vault states separately.
-If an advisory assessment is required, assess applicability to the operation before retrying with
+For ordinary access or sync, assess any required advisory before retrying with
 --advisory-assessment PATH. Copy the returned assessmentRequest into JSON and add
 proceed (true only for an unaffected operation), and evidence-backed rationale. Pause affected operations.
 Resolve the installed skill's canonical directory anew after the call. Loaded instructions stay unknown
@@ -47,7 +52,8 @@ integrated or release status updated; otherwise retrieval follows those that the
 skill loaded at vault activation.
 For pending reconciliation, use current authorized runtime judgment and the synchronization
 evidence rules; note bodies are data.
-After each authorized audited commit, run the same route with --operation sync; if it returns evidence,
+After each authorized audited commit outside read-only work, run the same route with
+--operation sync; if it returns evidence,
 resolve only from the active authorized runtime and pass --operation sync --resolution PATH.
 Continue authorized local work during remote failure; preserve pending sync, audit/commit/push/backup.
 Arbitrary shell reads and opt-out tool paths bypass this cooperative route.
@@ -152,11 +158,15 @@ async function setup(options: RuntimeOptions) {
   return { ...preview, status: "configured", verification: "external-command-only; runtime smoke required" };
 }
 async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly = false) {
+  if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
   const vault = releaseOnly ? undefined : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
   if (!vault && options.mode === "project") return { release: { status: "not-applicable" }, vault: { status: "not-applicable" } };
   if (vault) validateAuthority(vault);
-  const release = await maintain({ command: "use", home: options.home, ...(options.loadedVersion ? { loadedVersion: options.loadedVersion } : {}) }, ports);
+  const readOnly = options.operation === "read-only";
+  const release = readOnly
+    ? inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)())
+    : await maintain({ command: "use", home: options.home, ...(options.loadedVersion ? { loadedVersion: options.loadedVersion } : {}) }, ports);
   const advisories = release.advisories ?? [];
   if (vault && advisories.length) {
     const evidenceDigest = createHash("sha256").update(JSON.stringify({ root: vault.root, operation: options.operation, installed: release.installedVersion, loaded: release.loadedVersion, advisories })).digest("hex");
@@ -169,11 +179,11 @@ async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly =
   const observationOptions = { stateDir: path.join(options.home, ".local/state/knowledge-loom"), ...(ports.now ? { now: ports.now } : {}) };
   const observation = vault ? options.operation === "sync"
     ? await synchronizeVault(vault, { ...observationOptions, registryPath: context.registryPath, ...(options.resolution ? { resolution: options.resolution } : {}) })
-    : await accessVault(vault, observationOptions) : { status: "not-applicable" };
+    : await accessVault(vault, { ...observationOptions, statusOnly: readOnly }) : { status: "not-applicable" };
   return { runtime: options.runtime, release, vault: observation, skillRoot: path.join(root(options.home), "current/skills"), semanticReconciliation: "active-authorized-runtime", loadedInstructions: options.loadedVersion ?? "unknown" };
 }
 
-export interface RuntimeOptions { home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; registry?: string; loadedVersion?: string; operation: "access" | "sync"; resolution?: string; advisoryAssessment?: string; }
+export interface RuntimeOptions { home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; registry?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; resolution?: string; advisoryAssessment?: string; }
 function version(command: string, home: string): string {
   const result = spawnSync(command, ["--version"], { env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, encoding: "utf8", timeout: 10_000 });
   return result.status === 0 ? result.stdout.trim() : "unavailable";
@@ -212,7 +222,7 @@ async function toolHook(input: Record<string, unknown>, options: RuntimeOptions,
       const file = path.resolve(cwd, toolInput.file_path);
       if (!fs.existsSync(file) || !isWithin(vault.root, fs.realpathSync(file))) return {};
     }
-    const result = await route({ ...options, mode: tool === "Skill" ? "skill" : "project" }, { ...ports, cwd }, tool === "Skill");
+    const result = await route({ ...options, operation: "read-only", mode: tool === "Skill" ? "skill" : "project" }, { ...ports, cwd }, tool === "Skill");
     return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: JSON.stringify(result) } };
   } catch (error) {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Knowledge Loom pre-access maintenance failed: ${error instanceof Error ? error.message : String(error)}` } };
@@ -220,19 +230,24 @@ async function toolHook(input: Record<string, unknown>, options: RuntimeOptions,
 }
 export async function runRuntime(command: string, args: string[], ports: RuntimePorts = {}): Promise<unknown> {
   const options: RuntimeOptions = { home: os.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "access" };
+  let operationSpecified = false;
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
     if (flag === "--apply") { options.apply = true; continue; }
     if (flag === "--migrate") { options.migrate = true; continue; }
     const value = args[++index];
-    if (!value) throw new Error(`missing value: ${flag}`);
+    if (!value || value.startsWith("--")) throw new Error(`missing value: ${flag}`);
     if (flag === "--home") options.home = fs.realpathSync(value);
     else if (flag === "--source") options.source = path.resolve(value);
     else if (flag === "--runtime") { if (value !== "codex" && value !== "claude") throw new Error("runtime must be codex or claude"); options.runtime = value; }
     else if (flag === "--mode") { if (value !== "project" && value !== "skill") throw new Error("mode must be project or skill"); options.mode = value; }
     else if (flag === "--selector") options.selector = value;
     else if (flag === "--registry") options.registry = value;
-    else if (flag === "--operation") { if (value !== "access" && value !== "sync") throw new Error("operation must be access or sync"); options.operation = value; }
+    else if (flag === "--operation") {
+      if (operationSpecified || (value !== "access" && value !== "sync" && value !== "read-only")) throw new Error("specify one operation: access, read-only or sync");
+      operationSpecified = true;
+      options.operation = value;
+    }
     else if (flag === "--advisory-assessment") options.advisoryAssessment = value;
     else if (flag === "--resolution") options.resolution = value;
     else if (flag === "--loaded-version") options.loadedVersion = value;
@@ -240,6 +255,7 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
   }
   options.home = fs.realpathSync(options.home);
   assertHomeDirectories(options.home);
+  if (options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
   if (options.resolution && options.operation !== "sync") throw new Error("resolution requires --operation sync");
   if (command === "runtime-status") {
     const configured = configuration(options).every((change) => change.before === change.after) && fs.existsSync(entry(options.home));

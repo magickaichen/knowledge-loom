@@ -8,7 +8,9 @@ description: Audit one governed Markdown vault without modifying it. Use for con
 Requires Node.js 20+ and local file/command access.
 
 Inspect one vault without changing files, Git state, registry state, external systems, or lifecycle
-destinations.
+destinations. Keep activation local too. Use only observational maintenance and `access --status`
+if needed. If the installed runner or a declared checker cannot be trusted to run offline and
+read-only, stop and report incomplete coverage. Never report a skipped check as passed.
 
 ## Load authority and resolve scope
 

@@ -4,6 +4,7 @@ import type { ChildProcess, ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 
 import { finding, isUnknownRecord, KEBAB_CASE_ID_RE } from "./contract.js";
+import { localGitEnvironment } from "./git.js";
 import { errorMessage } from "./errors.js";
 import { canonicalPath, isVaultRelativePath, resolveVaultPath } from "./pathing.js";
 import { loadRegistry } from "./registry.js";
@@ -222,6 +223,7 @@ function executeAdapter(
     try {
       child = spawn(executable, arguments_, {
         cwd,
+        env: localGitEnvironment(),
         shell: false,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
