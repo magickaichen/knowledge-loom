@@ -7382,13 +7382,13 @@ import path7 from "node:path";
 
 // src/knowledge-loom/git.ts
 import { execFileSync } from "node:child_process";
-function localGitEnvironment() {
-  return { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+function localGitEnvironment(base = process.env) {
+  return { ...base, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
 }
-function gitOutput(root, arguments_) {
+function gitOutput(root, arguments_, env = process.env) {
   try {
     return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...arguments_], {
-      env: localGitEnvironment(),
+      env: localGitEnvironment(env),
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"]
@@ -7396,6 +7396,16 @@ function gitOutput(root, arguments_) {
   } catch {
     return null;
   }
+}
+function submoduleGitEnvironment(parent, env) {
+  const names = gitOutput(parent, ["rev-parse", "--local-env-vars"], env)?.trim().split(/\r?\n/);
+  if (!names?.includes("GIT_INDEX_FILE") || !names.includes("GIT_DIR") || !names.includes("GIT_WORK_TREE")) return null;
+  const child = { ...env };
+  for (const name of names) {
+    if (name !== "GIT_CONFIG_PARAMETERS" && name !== "GIT_CONFIG_COUNT") delete child[name];
+  }
+  child.GIT_DIR = ".git";
+  return child;
 }
 
 // src/knowledge-loom/access.ts
@@ -8714,8 +8724,8 @@ function globPaths(root, patternValue) {
   const searchRoot = path6.join(root, ...prefix);
   return walk(searchRoot).filter((candidate) => matchesPath(patternValue, toPosixRelative(root, candidate)));
 }
-function auditIndexLayout(root) {
-  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"]);
+function auditIndexLayout(root, env) {
+  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"], env);
   const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
   if (!directory || !indexPath || extra !== void 0) return "unavailable";
   try {
@@ -8729,11 +8739,11 @@ function auditIndexLayout(root) {
     return "unavailable";
   }
 }
-function inspectTrackedFiles(root) {
-  const layout = auditIndexLayout(root);
+function inspectTrackedFiles(root, env = localGitEnvironment()) {
+  const layout = auditIndexLayout(root, env);
   if (layout === "split") return finding("error", "git.split-index", "Git checks incomplete: reading a split index would change its shared timestamp");
   if (layout === "unavailable") return finding("error", "git.index-unavailable", "Git checks incomplete: cannot verify the index layout");
-  const output = gitOutput(root, ["ls-files", "--stage", "-z"]);
+  const output = gitOutput(root, ["ls-files", "--stage", "-z"], env);
   if (output === null) return finding("error", "git.tracked-files-failed", "Privacy check incomplete: cannot list tracked files");
   const tracked = /* @__PURE__ */ new Set();
   for (const entry of output.split("\0")) {
@@ -8744,7 +8754,12 @@ function inspectTrackedFiles(root) {
     const child = resolveVaultPath(root, relative);
     if (!child || child === canonicalPath(root)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
     if (!fs6.existsSync(path6.join(child, ".git"))) continue;
-    const nested = inspectTrackedFiles(child);
+    const childEnv = submoduleGitEnvironment(root, env);
+    const top = childEnv && gitOutput(child, ["rev-parse", "--show-toplevel"], childEnv)?.trimEnd();
+    if (!childEnv || !top || canonicalPath(top) !== child) {
+      return finding("error", "git.submodule-unavailable", "Git checks incomplete: cannot verify the submodule checkout");
+    }
+    const nested = inspectTrackedFiles(child, childEnv);
     if (!Array.isArray(nested)) return nested;
   }
   return [...tracked];

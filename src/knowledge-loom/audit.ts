@@ -5,7 +5,7 @@ import { finding, isUnknownRecord, loadNoteFrontmatter, validateContractData } f
 import { runDeclaredContentCheck } from "./content-checks.js";
 import { errorMessage } from "./errors.js";
 import { checkFocusView, parseFocusView } from "./focus.js";
-import { gitOutput } from "./git.js";
+import { gitOutput, localGitEnvironment, submoduleGitEnvironment } from "./git.js";
 import {
   canonicalPath,
   isVaultRelativePath,
@@ -137,8 +137,8 @@ function globPaths(root: string, patternValue: string): string[] {
 
 // Even rev-parse --shared-index-path freshens the shared file. Inspect only the
 // worktree index for a reference to a shared file, ignoring obsolete sidecars.
-function auditIndexLayout(root: string): "ordinary" | "split" | "unavailable" {
-  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"]);
+function auditIndexLayout(root: string, env: NodeJS.ProcessEnv): "ordinary" | "split" | "unavailable" {
+  const paths = gitOutput(root, ["rev-parse", "--absolute-git-dir", "--git-path", "index"], env);
   const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
   if (!directory || !indexPath || extra !== undefined) return "unavailable";
   try {
@@ -154,11 +154,11 @@ function auditIndexLayout(root: string): "ordinary" | "split" | "unavailable" {
 }
 
 // Git status can descend into initialized submodules and open their indexes.
-function inspectTrackedFiles(root: string): string[] | Finding {
-  const layout = auditIndexLayout(root);
+function inspectTrackedFiles(root: string, env = localGitEnvironment()): string[] | Finding {
+  const layout = auditIndexLayout(root, env);
   if (layout === "split") return finding("error", "git.split-index", "Git checks incomplete: reading a split index would change its shared timestamp");
   if (layout === "unavailable") return finding("error", "git.index-unavailable", "Git checks incomplete: cannot verify the index layout");
-  const output = gitOutput(root, ["ls-files", "--stage", "-z"]);
+  const output = gitOutput(root, ["ls-files", "--stage", "-z"], env);
   if (output === null) return finding("error", "git.tracked-files-failed", "Privacy check incomplete: cannot list tracked files");
   const tracked = new Set<string>();
   for (const entry of output.split("\0")) {
@@ -169,7 +169,12 @@ function inspectTrackedFiles(root: string): string[] | Finding {
     const child = resolveVaultPath(root, relative);
     if (!child || child === canonicalPath(root)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
     if (!fs.existsSync(path.join(child, ".git"))) continue;
-    const nested = inspectTrackedFiles(child);
+    const childEnv = submoduleGitEnvironment(root, env);
+    const top = childEnv && gitOutput(child, ["rev-parse", "--show-toplevel"], childEnv)?.trimEnd();
+    if (!childEnv || !top || canonicalPath(top) !== child) {
+      return finding("error", "git.submodule-unavailable", "Git checks incomplete: cannot verify the submodule checkout");
+    }
+    const nested = inspectTrackedFiles(child, childEnv);
     if (!Array.isArray(nested)) return nested;
   }
   return [...tracked];

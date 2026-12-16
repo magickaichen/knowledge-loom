@@ -453,9 +453,9 @@ test("a declared checker inspecting Git status cannot refresh the index", async 
   assert.ok(before.equals(fs.readFileSync(index)), "checker refreshed the index");
 });
 
-function packagedAudit(root: string, registry: string) {
+function packagedAudit(root: string, registry: string, selection: NodeJS.ProcessEnv = {}) {
   const runner = path.join(PACKAGE_ROOT, "skills/audit-knowledge-vault/scripts/knowledge-loom.mjs");
-  const result = spawnSync(process.execPath, [runner, "audit", ".", "--registry", registry, "--json"], { cwd: root, encoding: "utf8" });
+  const result = spawnSync(process.execPath, [runner, "audit", ".", "--registry", registry, "--json"], { cwd: root, env: { ...process.env, GIT_INDEX_FILE: undefined, ...selection }, encoding: "utf8" });
   assert.equal(result.stderr, "");
   return { status: result.status, codes: (JSON.parse(result.stdout) as { code: string }[]).map((item) => item.code) };
 }
@@ -539,15 +539,49 @@ test("packaged audit guards split submodules before recursive Git status", (t) =
   const child = path.join(root, "child");
   git(root, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", root, "child");
   git(root, "commit", "-qm", "Add child");
-  git(child, "update-index", "--split-index");
-  const directory = git(child, "rev-parse", "--absolute-git-dir");
-  const shared = path.join(directory, fs.readdirSync(directory).find((name) => name.startsWith("sharedindex."))!);
-  fs.utimesSync(shared, 1, 1);
-  const result = packagedAudit(root, registry);
-  assert.equal(fs.statSync(shared).mtimeMs, 1000);
-  assert.equal(result.status, 1);
-  assert.ok(result.codes.includes("git.split-index"));
+  const parent = { GIT_INDEX_FILE: path.join(root, ".git/index") };
+  const explicit = { ...parent, GIT_DIR: path.join(root, ".git"), GIT_WORK_TREE: root, GIT_COMMON_DIR: path.join(root, ".git") };
+  const checkSplit = (moduleRoot: string) => {
+    git(moduleRoot, "update-index", "--split-index");
+    const directory = git(moduleRoot, "rev-parse", "--absolute-git-dir");
+    const shared = path.join(directory, fs.readdirSync(directory).find((name) => name.startsWith("sharedindex."))!);
+    fs.utimesSync(shared, 1577865600, 1577865600);
+    for (const selection of [{}, parent, explicit]) {
+      const result = packagedAudit(root, registry, selection);
+      assert.equal(fs.statSync(shared).mtimeMs, 1577865600000, JSON.stringify(result));
+      assert.equal(result.status, 1);
+      assert.ok(result.codes.includes("git.split-index"));
+      assert.equal(fs.existsSync(marker), false);
+    }
+    git(moduleRoot, "update-index", "--no-split-index");
+    for (const selection of [{}, parent, explicit]) {
+      assert.equal(packagedAudit(root, registry, selection).status, 0);
+      assert.equal(fs.existsSync(marker), true);
+      fs.unlinkSync(marker);
+    }
+  };
+  checkSplit(child);
+  git(child, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", root, "nested");
+  git(child, "commit", "-qm", "Add nested module");
+  const nested = path.join(child, "nested");
+  checkSplit(nested);
+  fs.writeFileSync(path.join(nested, ".git"), "gitdir: missing\n");
+  const unavailable = packagedAudit(root, registry, explicit);
+  assert.equal(unavailable.status, 1);
+  assert.ok(unavailable.codes.includes("git.submodule-unavailable"));
   assert.equal(fs.existsSync(marker), false);
-  git(child, "update-index", "--no-split-index");
+});
+
+test("packaged audit respects a selected alternate parent index", (t) => {
+  const { root, registry, marker } = gitAuditFixture(t);
+  const selection = { GIT_INDEX_FILE: path.join(path.dirname(root), "alternate-index") };
+  fs.copyFileSync(path.join(root, ".git/index"), selection.GIT_INDEX_FILE);
+  fs.mkdirSync(path.join(root, ".secrets"));
+  fs.writeFileSync(path.join(root, ".secrets/test"), "fictional");
+  execFileSync("git", ["add", "-f", ".secrets/test"], { cwd: root, env: { ...process.env, ...selection } });
+  const result = packagedAudit(root, registry, selection);
+  assert.equal(result.status, 1);
+  assert.ok(result.codes.includes("privacy.tracked"));
+  assert.equal(fs.existsSync(marker), false);
   assert.equal(packagedAudit(root, registry).status, 0);
 });
