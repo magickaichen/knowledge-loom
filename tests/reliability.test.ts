@@ -101,24 +101,53 @@ test("the selected registry owns the combined focus audit", t => {
   assert.equal(fs.existsSync(marker), false);
 });
 
-test("reject aliased instruction roots before opening a focus view", t => {
+for (const alias of ["symlink", "hardlink", "copy", "unknown", "large"]) {
+  test(`check ${alias} file identity before reading any focus view`, t => {
+    const home = temporaryDirectory(t);
+    const root = copyFixture("shared-explicit", path.join(home, "shared"));
+    const file = path.join(root, "KNOWLEDGE_VAULT.md");
+    const view = path.join(root, "Actions/Now.md");
+    const instruction = path.join(root, "alias.md");
+    if (alias === "symlink") fs.symlinkSync("Actions/Now.md", instruction);
+    else if (alias === "hardlink") fs.linkSync(view, instruction);
+    else fs.copyFileSync(view, instruction);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("[AGENTS.md]", "[AGENTS.md, alias.md]"));
+    const trace = path.join(home, "trace.cjs");
+    fs.writeFileSync(trace, `const fs = require("node:fs"), read = fs.readFileSync, stat = fs.statSync;
+      const view = stat(${JSON.stringify(view)}, { bigint: true });
+      fs.readFileSync = function(file, ...args) {
+        const result = read.call(this, file, ...args);
+        const actual = stat(file, { bigint: true });
+        if (actual.dev === view.dev && actual.ino === view.ino) console.error("VIEW READ");
+        return result;
+      };
+      fs.statSync = function(file, options) {
+        const result = stat(file, options);
+        if (options?.bigint && result) {
+          if ("${alias}" === "unknown" && file.endsWith("alias.md")) result.ino = 0n;
+          if ("${alias}" === "large") result.ino = file.endsWith("Now.md") ? 2n ** 53n : 2n ** 53n + 1n;
+        }
+        return result;
+      };`);
+    const allowed = alias === "copy" || alias === "large";
+    for (const args of [["resolve", root], ["focus", root, "--subject", "shared"], ["govern", root, "--session", "test", "--operation", "access"]]) {
+      const result = spawnSync(process.execPath, ["--require", trace, "skills/manage-current-focus/scripts/knowledge-loom.mjs", ...args], { encoding: "utf8" });
+      assert.doesNotMatch(result.stderr, /VIEW READ/);
+      assert.equal(result.status, allowed ? 0 : 2, result.stderr || result.stdout);
+      if (!allowed) assert.match(result.stderr, /focus view.*instruction root/);
+    }
+  });
+}
+
+test("resolution permits missing or optional focus paths without treating missing files as aliases", t => {
   const home = temporaryDirectory(t);
   const root = copyFixture("shared-explicit", path.join(home, "shared"));
+  fs.renameSync(path.join(root, "Actions/Now.md"), path.join(root, "later.md"));
+  fs.renameSync(path.join(root, "AGENTS.md"), path.join(root, "pending.md"));
+  assert.equal(command(home, "resolve", root).status, 0);
   const file = path.join(root, "KNOWLEDGE_VAULT.md");
-  fs.symlinkSync("Actions/Now.md", path.join(root, "alias.md"));
-  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("[AGENTS.md]", "[AGENTS.md, alias.md]"));
-  const trace = path.join(home, "trace.cjs");
-  fs.writeFileSync(trace, `const fs = require("node:fs"), read = fs.readFileSync;
-    fs.readFileSync = function(file, ...args) {
-      if (fs.realpathSync(file).endsWith("/Now.md")) throw Error("VIEW READ");
-      return read.call(this, file, ...args);
-    };`);
-  for (const args of [["resolve", root], ["govern", root, "--session", "test", "--operation", "access"]]) {
-    const result = spawnSync(process.execPath, ["--require", trace, "skills/manage-current-focus/scripts/knowledge-loom.mjs", ...args], { encoding: "utf8" });
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /focus view.*instruction root/);
-    assert.doesNotMatch(result.stderr, /VIEW READ/);
-  }
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/focus_views:[\s\S]*?privacy:/, "privacy:"));
+  assert.equal(command(home, "resolve", root).status, 0);
 });
 
 test("environment registry applies to both routes and hooks unless explicitly overridden", t => {

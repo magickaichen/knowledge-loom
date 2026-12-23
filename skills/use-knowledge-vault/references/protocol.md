@@ -72,7 +72,8 @@ context does not enter the loop.
 For automatic substantive work, vault activation starts with the `use-knowledge-vault` skill call.
 Each explicit entry activates independently with its own bundled runner and protocol. Read the
 selected contract locally. Before opening instruction bodies, reject any focus view sharing
-a canonical path with an instruction root. Stop on resolution errors. Read every instruction
+a canonical path or file identity with an instruction root, including hard links. Stop if
+the runner cannot distinguish existing files or resolution fails. Read every instruction
 root before any maintenance or content retrieval.
 Setup without a contract follows bootstrap or adoption first. Registry-only requests end after
 verification of the requested registry change. Keep one activation, one authorized inbound

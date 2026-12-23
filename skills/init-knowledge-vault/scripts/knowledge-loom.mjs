@@ -7488,6 +7488,14 @@ function splitFrontmatter(text, { source = "<text>" } = {}) {
   }
   return [data, lines.slice(end + 1).join("")];
 }
+function fileIdentity(file) {
+  const stat = fs2.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return void 0;
+  if (typeof stat.dev !== "bigint" || typeof stat.ino !== "bigint" || stat.dev <= 0n || stat.ino <= 0n) {
+    throw new ContractError("cannot distinguish focus view from instruction root without reliable file identity");
+  }
+  return `${stat.dev}:${stat.ino}`;
+}
 function loadVault(root) {
   const rootPath = canonicalPath(root);
   const contractPath = path2.join(rootPath, CONTRACT_NAME);
@@ -7498,11 +7506,22 @@ function loadVault(root) {
     throw new ContractError(`${contractPath}: contract resolves outside the vault root`);
   }
   const [contract, body] = splitFrontmatter(fs2.readFileSync(contractPath, "utf8"), { source: contractPath });
-  if (Array.isArray(contract.instruction_roots) && isUnknownRecord(contract.focus_views)) {
+  if (Array.isArray(contract.instruction_roots) && contract.instruction_roots.length && isUnknownRecord(contract.focus_views)) {
     const roots = new Set(contract.instruction_roots.map((file) => resolveVaultPath(rootPath, file)));
-    for (const view of Object.values(contract.focus_views)) {
-      const file = isUnknownRecord(view) && resolveVaultPath(rootPath, view.path);
-      if (file && roots.has(file)) throw new ContractError("a focus view cannot also be an instruction root");
+    const views = Object.values(contract.focus_views).map((view) => isUnknownRecord(view) && resolveVaultPath(rootPath, view.path));
+    const identities = /* @__PURE__ */ new Set();
+    if (views.length) {
+      for (const file of roots) {
+        const identity = file && fileIdentity(file);
+        if (identity) identities.add(identity);
+      }
+    }
+    for (const file of views) {
+      if (!file) continue;
+      const identity = identities.size ? fileIdentity(file) : void 0;
+      if (roots.has(file) || identity && identities.has(identity)) {
+        throw new ContractError("a focus view cannot also be an instruction root");
+      }
     }
   }
   return { root: rootPath, contractPath, contract, body };

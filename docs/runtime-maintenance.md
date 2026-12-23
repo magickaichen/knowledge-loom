@@ -96,21 +96,29 @@ also stays local. Never turn a rejected mutation into a reported success by quer
 
 Resolve once and use absolute paths. After reviewing the contract, all instruction roots and
 the intended Git destinations, issue fresh evidence immediately before each authorized command.
-For example, in a POSIX shell with the active runner, selected root and registry already set,
+Set `runner`, `root` and `registry` in a POSIX shell. Leave `state_dir` unset for the default,
+or set it to the same absolute directory outside the checkout and Git directory for the entire
+operation. Pass action flags to `reviewed`. Only `vault_command` adds the state directory, including
+for local status checks.
 
 ```sh
 session="codex/$(uuidgen)"
+vault_command() {
+  if [ -n "${state_dir:-}" ]; then set -- "$@" --state-dir "$state_dir"; fi
+  node "$runner" "$@" --registry "$registry" --json
+}
 reviewed() {
   operation=$1
   shift
   evidence=$(node "$runner" govern "$root" --registry "$registry" --session "$session" \
     --operation "$operation" "$@") || return
-  node "$runner" "$operation" "$root" --registry "$registry" --session "$session" \
-    --governed "$evidence" "$@" --json
+  vault_command "$operation" "$root" --session "$session" --governed "$evidence" "$@"
 }
 reviewed access
+vault_command access "$root" --status
 # After a separately authorized, audited commit
 reviewed sync
+vault_command sync "$root" --status
 # Only after reviewing the returned evidence and preparing a resolution
 reviewed sync --resolution "$decision"
 ```
