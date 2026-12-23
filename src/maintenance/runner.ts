@@ -1,11 +1,13 @@
+import fs from "node:fs";
 import os from "node:os";
 import { runRuntime } from "./runtime.js";
 import { maintain, type MaintenanceOptions } from "./maintenance.js";
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
+  const ports = { executable: fs.readFileSync(process.argv[1]!) };
   if (["setup", "route", "hook", "runtime-status"].includes(command ?? "")) {
-    console.log(JSON.stringify(await runRuntime(command!, args), null, 2));
+    console.log(JSON.stringify(await runRuntime(command!, args, ports), null, 2));
     return;
   }
   if (command === "--help") {
@@ -25,7 +27,7 @@ async function main(): Promise<void> {
     else if (flag === "--loaded-version") options.loadedVersion = value;
     else throw new Error(`unknown option: ${flag}`);
   }
-  const result = await maintain(options);
+  const result = await maintain(options, ports);
   console.log(JSON.stringify(result, null, 2));
   if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;
 }

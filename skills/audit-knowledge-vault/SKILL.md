@@ -15,7 +15,7 @@ read-only, stop and report incomplete coverage. Never report a skipped check as 
 ## Load authority and resolve scope
 
 Resolve this `SKILL.md` to its canonical path, following symlinks. Set `<skill-root>` to the
-directory containing that canonical file. Read `<skill-root>/references/contract-schema.md` and
+directory containing that canonical file. Read `<skill-root>/references/governed/contract-schema.md` and
 `<skill-root>/references/protocol.md` completely. From the active project directory, inspect
 `node "<skill-root>/scripts/knowledge-loom.mjs" resolve --help`, then run `resolve`, appending a
 selector only when one was supplied. Treat its returned canonical root as the only selected vault;

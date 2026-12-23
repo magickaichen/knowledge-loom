@@ -1,4 +1,4 @@
-import { isStableVersion } from "./version.js";
+import { compareVersions, isStableVersion } from "./version.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -29,7 +29,18 @@ export function validateBundle(root: string): string {
   for (const name of SKILLS) {
     const skill = path.join(root, "skills", name);
     fingerprint(skill);
-    for (const required of ["licenses/yaml.txt", ...(name === "init-knowledge-vault" || name === "audit-knowledge-vault" ? ["references/contract-schema.md"] : [])]) {
+    const requiredFiles = ["licenses/yaml.txt"];
+    if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
+      // 0.10.1 requires the old path before switching current. Never ship both layouts.
+      const legacy = "references/contract-schema.md";
+      const governed = "references/governed/contract-schema.md";
+      const hasLegacy = fs.existsSync(path.join(skill, legacy));
+      if (hasLegacy && (compareVersions(manifest.version, "0.10.2") >= 0 || fs.existsSync(path.join(skill, governed)))) {
+        throw new Error("incompatible legacy contract schema layout");
+      }
+      requiredFiles.push(hasLegacy ? legacy : governed);
+    }
+    for (const required of requiredFiles) {
       if (!fs.statSync(path.join(skill, required)).isFile()) throw new Error(`missing bundle file: ${required}`);
     }
     if (!fs.readFileSync(path.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);

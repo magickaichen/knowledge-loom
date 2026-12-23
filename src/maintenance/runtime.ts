@@ -302,7 +302,8 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
   if (seen.has("--operation") && options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
   if (options.resolution && options.operation !== "sync") throw new Error("resolution requires --operation sync");
   if (command === "runtime-status") {
-    const configured = configuration(options).every((change) => change.before === change.after) && fs.existsSync(entry(options.home));
+    const configured = configuration(options).every((change) => change.before === change.after) && fs.existsSync(entry(options.home))
+      && (!ports.executable || ports.executable.equals(fs.readFileSync(entry(options.home))));
     return { status: configured ? "configured" : "routing-incomplete", automaticMaintenance: false, runtimeExecution: "requires smoke verification", installed: await maintain({ command: "status", home: options.home }), loadedInstructions: "unknown" };
   }
   if (command === "setup") {

@@ -7,6 +7,15 @@ Requires Node.js 20+ and Git. One-time adoption also requires Python 3 and a mac
 filesystem that supports atomic directory-entry exchange. Target and backup must share that
 filesystem; unsupported cases preserve the original installation and stop.
 
+## Existing 0.10.1 installations
+
+[Replace the external owner first](runtime-maintenance.md#upgrade-from-0101). Repeating
+bootstrap on a managed installation leaves its original executable in place. Starting with
+0.10.2, init and audit ship the contract schema under `references/governed/`. Keep the
+legacy path absent from release archives. The published 0.10.1 owner validates that path
+before switching its pointer and cannot safely activate governed skills. It may leave a
+failed staging directory on each retry. Pause old callers before upgrading.
+
 ## Bootstrap and verify
 
 Build the external entry point from a trusted checkout with `npm ci && npm run build:maintenance`,

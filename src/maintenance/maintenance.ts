@@ -88,7 +88,7 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   }
   delete state.adopting;
 }
-export interface MaintenancePorts { releases?: ReleaseSource; now?: () => number; }
+export interface MaintenancePorts { executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
 const RELEASE_INTERVAL = 604_800_000;
 
 function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
@@ -170,6 +170,12 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     return { ...result("bootstrapped", version), installations: links };
   }
   if (!fs.existsSync(stateFile)) return result("not-bootstrapped", "unknown");
+  const verifyOwner = () => {
+    if (ports.executable && (!fs.existsSync(entryPoint) || !ports.executable.equals(fs.readFileSync(entryPoint)))) {
+      throw new Error("external maintenance owner differs; complete setup before updating skills");
+    }
+  };
+  if (options.command === "use") verifyOwner();
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
   let recovered = false;
   if (state.adopting) {
@@ -265,6 +271,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       const name = path.basename(link.target);
       if (!fs.lstatSync(link.target).isSymbolicLink() || fs.readlinkSync(link.target) !== path.join(root, "current", "skills", name) || fingerprint(link.target) !== state.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
     }
+    verifyOwner();
     state.pending = { advisories, bundle: staged, installedVersion: selected.version, installedRevision: selected.revision, fingerprints: Object.fromEntries(SKILLS.map((name) => [name, fingerprint(path.join(staged, "skills", name))])), lastCheck: (ports.now ?? Date.now)() };
     save(stateFile, state);
     const pointer = path.join(root, `current.${randomUUID()}`);

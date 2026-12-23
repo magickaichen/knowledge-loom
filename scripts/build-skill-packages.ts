@@ -42,7 +42,9 @@ async function bundledRunner(packageRoot: string): Promise<Uint8Array> {
 export async function expectedFiles(packageRoot: string, skillName: SkillName): Promise<Map<string, Uint8Array>> {
   const expected = new Map<string, Uint8Array>();
   for (const name of SKILL_REFERENCES[skillName]) {
-    expected.set(path.join("references", name), fs.readFileSync(path.join(packageRoot, "references", name)));
+    // Keep the governed layout incompatible with pre-governance release owners.
+    const directory = name === "contract-schema.md" ? "references/governed" : "references";
+    expected.set(path.join(directory, name), fs.readFileSync(path.join(packageRoot, "references", name)));
   }
   expected.set(path.join("scripts", "knowledge-loom.mjs"), await bundledRunner(packageRoot));
   expected.set(path.join("licenses", "yaml.txt"), fs.readFileSync(path.join(packageRoot, "node_modules", "yaml", "LICENSE")));

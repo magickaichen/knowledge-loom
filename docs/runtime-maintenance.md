@@ -79,14 +79,38 @@ reminder; the probe and route remain authoritative for vault selection.
 
 ## Upgrade from 0.10.1
 
-Pause old sessions and hooks before vault work. Standalone users replace each installed skill
-with the trusted release. Managed users preview and apply setup from the new build with the
-matching old source as above. This replaces the external executable and both managed blocks
-but preserves the adopted version. Separately authorize the installation owner's release
-update (`maintenance.cjs use` outside vault work) or stay paused. Check both homes and actual
-canonical skill paths in fresh sessions. Verify local routing and the bundled `govern` command
-against a synthetic vault before resuming. If an old command, hook or block remains, stop.
-Updating skills alone leaves external routing unchanged.
+Stop both clients, old hooks and background jobs before upgrading. A 0.10.1 route can
+still fetch, fast-forward or push without review, even when its release check fails. Its
+`configured` status describes the old routing files. A failed update does not disable them.
+Standalone installations without a maintenance owner can replace each selected skill directly.
+
+For a managed installation use a trusted 0.10.2 executable and the matching **old** source.
+Work outside any vault. Preview changes to both runtimes, then apply only the reviewed setup.
+Use the duplicate migration procedure above if needed.
+
+```sh
+owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
+node "$new_executable" setup --source "$old_source"
+node "$new_executable" setup --source "$old_source" --apply
+cmp "$new_executable" "$owner" || exit 1
+node "$owner" runtime-status
+```
+
+Setup replaces the executable and routing blocks but preserves the adopted skills. Check
+for `configured`. Only with separate permission to update, run `node "$owner" use` and
+repeat `node "$owner" runtime-status`. Require installed version 0.10.2 and verify both
+clients' canonical skill paths. In fresh sessions try the default project route and a
+governed operation on a synthetic vault before resuming work. Keep jobs paused until then.
+
+The old updater rejects the new package before activation. A missing legacy
+`references/contract-schema.md` during staging is expected for this transition. Do not
+copy the file back, replace managed links or run an old setup over the new owner.
+After setup, wait for `recovery.retryAt` on backoff or the next due check on `not-due`.
+An explicitly authorized `use --pin 0.10.2` schedules a check and changes persistent policy.
+Restore the intended pin only with approval. A rollback to old skills leaves the new owner
+in place. Keep work paused because old runners cannot issue evidence. Repair incomplete
+configuration by repeating preview and setup with the trusted executable. Never assume a
+failed or interrupted install has stopped old sessions.
 
 ## Migrate access and sync scripts
 
