@@ -6,7 +6,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { runCli } from "../src/knowledge-loom/cli.ts";
-import { asRecord, copyFixture, PACKAGE_ROOT, temporaryDirectory } from "./helpers.ts";
+import { governed, routed, asRecord, copyFixture, PACKAGE_ROOT, temporaryDirectory } from "./helpers.ts";
 
 function git(root: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", root, "-c", "user.name=Example", "-c", "user.email=example@example.com", ...args], { encoding: "utf8" });
@@ -31,9 +31,14 @@ function devices(t: TestContext) {
   return { root, remote, a, b, state: path.join(root, "state") };
 }
 
-async function invoke(args: string[], cwd: string, now = 1_800_000_000_000) {
+async function invoke(args: string[], cwd: string, now = 1_800_000_000_000): Promise<{ code: number; stdout: string; stderr: string; now: number }> {
   let stdout = "";
   let stderr = "";
+  if (args[0] === "access" && !args.includes("--status") && fs.existsSync(path.join(cwd, "KNOWLEDGE_VAULT.md"))) {
+    const snapshot = await invoke(["govern", cwd, "--session", "codex/synthetic", "--operation", "access"], cwd, now);
+    if (snapshot.code !== 0) return snapshot;
+    args = [...args, "--session", "codex/synthetic", "--governed", snapshot.stdout.trim()];
+  }
   const code = await runCli(args, {
     cwd, now: () => now, stdout: { write(value) { stdout += value; } }, stderr: { write(value) { stderr += value; } },
   });
@@ -314,7 +319,7 @@ test("a surviving fetch remains protected after its access owner is terminated",
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(script, `#!/bin/sh\nprintf ready > ${quote(marker)}\nwhile [ ! -f ${quote(release)} ]; do sleep 0.05; done\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
   git(b, "config", "remote.origin.uploadpack", quote(script));
-  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "access", b, "--state-dir", state, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
+  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "access", b, ...governed(b), "--state-dir", state, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
   const exited = new Promise<void>((resolve) => owner.once("exit", () => resolve()));
   try {
     const deadline = Date.now() + 10_000;
@@ -481,6 +486,12 @@ test("strict activation, native hooks and audit leave a behind checkout and due 
   assert.equal((await hook("Skill", { skill: "audit-knowledge-vault" })).release.status, "read-only");
   assert.equal(lookups, 0);
   assert.equal((await route("skill")).vault.status, "unverified");
+  for (const runtime of ["codex", "claude"]) {
+    const args = ["--home", home, "--runtime", runtime, "--registry", registry, "--selector", "acme-work"];
+    assert.equal((await runRuntime("route", args, ports) as any).vault.status, "unverified");
+    await assert.rejects(runRuntime("route", [...args, "--operation", "access"], ports), /governed/);
+  }
+  assert.equal(lookups, 0);
   assert.deepEqual(snapshot(), cold);
 
   const index = path.join(b, "INDEX.md");
@@ -512,7 +523,7 @@ test("strict activation, native hooks and audit leave a behind checkout and due 
   assert.equal(JSON.parse((await invoke([...args, "--status"], b)).stdout).status, "behind");
   assert.deepEqual(snapshot(), split);
   assert.equal(lookups, 0);
-  const normal = await runRuntime("route", ["--home", home], ports) as any;
+  const normal = await runRuntime("route", routed(home, b), ports) as any;
   assert.equal(lookups, 1);
   assert.equal(normal.vault.status, "integrated");
   assert.equal(normal.vault.check, "cached");

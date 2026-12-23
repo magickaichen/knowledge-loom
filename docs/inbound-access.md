@@ -10,9 +10,13 @@ Use a vault at its Git checkout root whose current branch tracks the intended re
 Read its contract and resolve conflicting prose policies before enabling inbound access.
 Substitute the actual vault, remote, and branch:
 
+Read the contract and every instruction root. Confirm authority and obtain fresh evidence
+for each non-status invocation under [the governance gate](../references/protocol.md#prepare-inbound-access).
+Pass the same registry throughout.
+
 ```sh
-npm run cli -- access /path/to/vault --enable-inbound --remote origin --branch main --json
-npm run cli -- access /path/to/vault --enable-inbound --remote origin --branch main --apply --json
+npm run cli -- access /path/to/vault --session "$session" --governed "$evidence" --enable-inbound --remote origin --branch main --json
+npm run cli -- access /path/to/vault --session "$session" --governed "$evidence" --enable-inbound --remote origin --branch main --apply --json
 ```
 
 The first invocation previews the complete contract. The second applies it under the shared lock.
@@ -22,7 +26,7 @@ and contracts retain their behavior until explicitly updated and enabled.
 ## Access and inspect
 
 ```sh
-npm run cli -- access /path/to/vault --json
+npm run cli -- access /path/to/vault --session "$session" --governed "$evidence" --json
 npm run cli -- access /path/to/vault --status --json
 ```
 

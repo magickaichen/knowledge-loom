@@ -168,9 +168,8 @@ authorizing the corresponding `KNOWLEDGE_VAULT.md` change.
 ## Optional writing companion
 
 Matt Pocock's [`writing-for-agents`](https://github.com/mattpocock/skills/blob/main/skills/productivity/writing-for-agents/SKILL.md)
-skill is an optional companion, not a prerequisite. When it is already available in the active
-agent, `use-knowledge-vault` invokes the unmodified skill only after an authorized Distill write
-will create or restructure an agent-consumed note or navigation pointer. It can improve
+skill is an optional companion, not a prerequisite. Use it only when separately authorized.
+It can improve
 structure and retrieval quality, but it cannot expand Knowledge Loom's authority or lifecycle
 boundaries. Without the companion, Knowledge Loom applies its built-in agent-readable writing gate
 and completes the same authorized workflow.

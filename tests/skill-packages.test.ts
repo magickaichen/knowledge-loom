@@ -66,14 +66,15 @@ test("skill frontmatter and plugin manifests match the distribution", () => {
   assert.deepEqual(new Set((claude.skills as string[]).map((entry) => path.basename(entry))), skillNames);
 });
 
-test("vault activation starts with the use-knowledge-vault skill call", () => {
+test("automatic vault activation starts with the use-knowledge-vault skill call", () => {
   const [metadata] = splitFrontmatter(fs.readFileSync(path.join(PACKAGE_ROOT, "skills", "use-knowledge-vault", "SKILL.md"), "utf8"), { source: "use-knowledge-vault" });
   const description = metadata.description as string;
   assert.match(description, /^Invoke before substantive work in a vault-linked directory/);
   assert.match(description, /skill call starts vault activation/);
   assert.match(description, /consult, remember, update, or sync/);
   const protocol = normalizedProtocol();
-  assert.match(protocol, /Vault activation starts with the `use-knowledge-vault` skill call/);
+  assert.match(protocol, /Each explicit entry activates independently/);
+  assert.match(protocol, /For automatic substantive work, vault activation starts with the `use-knowledge-vault` skill call/);
   assert.match(protocol, /applicability notice [^.]*\. It prompts vault use without selecting the vault/);
   assert.match(protocol, /applicability probe remains authoritative/);
 });

@@ -27,7 +27,9 @@ test("explicit registry ID resolves", (t) => {
     work: { path: path.join(FIXTURES, "single-proactive") },
     home: { path: path.join(FIXTURES, "shared-explicit") },
   });
-  assert.equal(resolveVault("home", { cwd: temporary, registryPath: registry }).contract.vault_id, "shared-home");
+  assert.throws(() => resolveVault("home", { cwd: temporary, registryPath: registry }), /does not match/);
+  writeRegistry(registry, { "shared-home": { path: path.join(FIXTURES, "shared-explicit") } });
+  assert.equal(resolveVault("shared-home", { cwd: temporary, registryPath: registry }).contract.vault_id, "shared-home");
 });
 
 test("multiple registry candidates are ambiguous", (t) => {

@@ -8,7 +8,7 @@ divergence. Remote failure does not revoke authorized local reading, writing, au
 1. Preserve the contract's audit, diff review, focused commit, sync, and backup order. Record the
    local write's actual completion states. Ordinary writes reuse daily access observations; they
    do not introduce a pre-write fetch.
-2. For `sync.mode: git-remote-push`, invoke `sync <vault-root> --json` after the focused commit.
+2. For `sync.mode: git-remote-push`, apply the protocol governance gate for sync and invoke `sync <vault-root> --session SESSION --governed EVIDENCE --json` after the focused commit.
    Use the same explicit registry and operational state directory as access when configured.
    This command uses the destination declared in `sync.inbound`; missing destination authority
    requires configuration through the existing preview flow. It adds no write permission.
@@ -70,7 +70,7 @@ returns; retain pending work instead of looping publication attempts in the same
    `files`, naming the exact claims and missing deciding evidence. Run sync with that resolution
    to persist the question and pending state, then ask the user that specific question. Technical
    failures, independent additions, and clean text alone do not justify a factual question.
-6. Invoke `sync <vault-root> --resolution <json-path> --json`. It checks the pinned revisions,
+6. Renew governance evidence and invoke `sync <vault-root> --session SESSION --governed EVIDENCE --resolution <json-path> --json`. It checks the pinned revisions,
    audits the candidate with the declared content checker and registry, and rechecks checkout
    revision, authority, active mutation state, and edits before applying. During reconciliation
    it rechecks the pinned remote before application; changed remote history keeps work pending. It publishes only the

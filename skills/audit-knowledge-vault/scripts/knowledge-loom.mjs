@@ -6916,14 +6916,14 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              const fs9 = this.flowScalar(this.type);
+              const fs10 = this.flowScalar(this.type);
               if (atNextItem || it.value) {
-                map.items.push({ start, key: fs9, sep: [] });
+                map.items.push({ start, key: fs10, sep: [] });
                 this.onKeyLine = true;
               } else if (it.sep) {
-                this.stack.push(fs9);
+                this.stack.push(fs10);
               } else {
-                Object.assign(it, { key: fs9, sep: [] });
+                Object.assign(it, { key: fs10, sep: [] });
                 this.onKeyLine = true;
               }
               return;
@@ -7051,13 +7051,13 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              const fs9 = this.flowScalar(this.type);
+              const fs10 = this.flowScalar(this.type);
               if (!it || it.value)
-                fc.items.push({ start: [], key: fs9, sep: [] });
+                fc.items.push({ start: [], key: fs10, sep: [] });
               else if (it.sep)
-                this.stack.push(fs9);
+                this.stack.push(fs10);
               else
-                Object.assign(it, { key: fs9, sep: [] });
+                Object.assign(it, { key: fs10, sep: [] });
               return;
             }
             case "flow-map-end":
@@ -7365,20 +7365,9 @@ var require_dist = __commonJS({
   }
 });
 
-// src/knowledge-loom/cli.ts
-import path9 from "node:path";
-
-// src/knowledge-loom/remote-failure.ts
-function classifyFailure(error) {
-  return /authentication failed|permission denied|could not read Username|could not read Password/i.test(error) ? "authentication" : "transport";
-}
-
-// src/knowledge-loom/sync.ts
-import { spawnSync as spawnSync3 } from "node:child_process";
+// src/knowledge-loom/governance.ts
 import { createHash as createHash2 } from "node:crypto";
-import fs7 from "node:fs";
-import os5 from "node:os";
-import path7 from "node:path";
+import fs5 from "node:fs";
 
 // src/knowledge-loom/git.ts
 import { execFileSync } from "node:child_process";
@@ -7406,6 +7395,11 @@ function submoduleGitEnvironment(parent, env) {
   }
   child.GIT_DIR = ".git";
   return child;
+}
+
+// src/knowledge-loom/remote-failure.ts
+function classifyFailure(error) {
+  return /authentication failed|permission denied|could not read Username|could not read Password/i.test(error) ? "authentication" : "transport";
 }
 
 // src/knowledge-loom/access.ts
@@ -7862,23 +7856,32 @@ function applicableVaultContext(cwd, registryPath) {
   const selection = association ? { vault: registeredVault(projectRecord(association.configuredRoot, association.record).vault_id, registry), source: "registry-association" } : null;
   return { selection, registry };
 }
+function resolveId(id, registryPath) {
+  return registeredVault(id, loadRegistry(registryPath));
+}
 function resolveVault(selector = null, { cwd = process.cwd(), registryPath = defaultRegistryPath() } = {}) {
   if (selector !== null && selector !== void 0) {
-    const selectorPath = path3.resolve(expandHome(String(selector)));
-    if (fs3.existsSync(selectorPath)) {
-      const root = fs3.statSync(selectorPath).isDirectory() ? selectorPath : path3.dirname(selectorPath);
-      return loadVault(root);
+    const selectorPath = path3.resolve(cwd, expandHome(selector));
+    const stat = fs3.statSync(selectorPath, { throwIfNoEntry: false });
+    const root = stat && canonicalPath(stat.isDirectory() ? selectorPath : path3.dirname(selectorPath));
+    if (!root || KEBAB_CASE_ID_RE.test(selector)) {
+      const registry2 = loadRegistry(registryPath);
+      if (Object.hasOwn(registry2.vaults, selector)) {
+        const record = registry2.vaults[selector];
+        if (root && (!isUnknownRecord(record) || typeof record.path !== "string" || canonicalPath(record.path) !== root)) {
+          throw new ResolutionError(`ambiguous vault selector: ${selector}. Use ./${selector} or --id ${selector}`);
+        }
+        return registeredVault(selector, registry2);
+      }
     }
-    const registry2 = loadRegistry(registryPath);
-    const record = registry2.vaults[String(selector)];
-    if (isUnknownRecord(record) && typeof record.path === "string") return loadVault(record.path);
+    if (root) return loadVault(root);
     throw new ResolutionError(`unknown vault selector: ${selector}`);
   }
   const { selection, registry } = applicableVaultContext(cwd, registryPath);
   if (selection) return selection.vault;
   if (!registry) throw new ResolutionError("internal error: registry unavailable after vault resolution");
   const candidates = registeredCandidates(registry);
-  if (candidates.length === 1) return loadVault(candidates[0][1]);
+  if (candidates.length === 1) return registeredVault(candidates[0][0], registry);
   if (!candidates.length) throw new ResolutionError("no vault selected, no ancestor contract found, and registry has no valid vaults");
   throw new ResolutionError(`vault selection is ambiguous; choose one of: ${candidates.map(([vaultId]) => vaultId).join(", ")}`);
 }
@@ -8264,8 +8267,120 @@ async function configureInbound(vault, remote, branch, apply) {
   return { schema_version: 1, root: vault.root, status: apply ? "configured" : "preview", contract: rendered };
 }
 
-// src/knowledge-loom/audit.ts
+// src/knowledge-loom/governance.ts
+function governanceEvidence(vault, operation, options, issued = Date.now()) {
+  if (!options.session?.trim() || !["access", "sync"].includes(operation)) throw new Error("govern requires --session and --operation access or sync");
+  validateAuthority(vault);
+  const registry = canonicalPath(options.registry ?? defaultRegistryPath());
+  const files = [vault.contractPath, ...vault.contract.instruction_roots.map((relative) => resolveVaultPath(vault.root, relative))];
+  if (fs5.existsSync(registry)) files.push(registry);
+  const digest = createHash2("sha256").update(JSON.stringify([
+    issued,
+    options.session,
+    operation,
+    vault.root,
+    registry,
+    files.map((file) => [fs5.realpathSync(file), createHash2("sha256").update(fs5.readFileSync(file)).digest("hex")])
+  ])).digest("hex");
+  return issued + "." + digest;
+}
+function requireGovernance(vault, operation, options) {
+  const issued = Number(options.governed?.split(".")[0]);
+  const age = Date.now() - issued;
+  if (!Number.isSafeInteger(issued) || age < 0 || age > 3e5 || options.governed !== governanceEvidence(vault, operation, options, issued)) {
+    throw new Error("missing or stale --governed evidence. Read the contract and every instruction root, then run govern for this session and operation if authorized");
+  }
+}
+
+// src/knowledge-loom/focus.ts
 import fs6 from "node:fs";
+var HEADING_RE = /^(#{2,3})\s+(.+?)\s*$/;
+function activeItems(text, sectionName) {
+  let inSection = false;
+  const items = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(HEADING_RE);
+    if (!match) continue;
+    const [, level, title] = match;
+    if (!level || !title) continue;
+    if (level === "##") {
+      inSection = title.trim().toLocaleLowerCase() === sectionName.trim().toLocaleLowerCase();
+    } else if (inSection) {
+      items.push(title.trim());
+    }
+  }
+  return items;
+}
+function parseFocusView(value) {
+  if (!isUnknownRecord(value) || typeof value.path !== "string") return null;
+  const activeSection = value.active_section ?? void 0;
+  if (activeSection !== void 0 && typeof activeSection !== "string") return null;
+  const maxTop = value.max_top ?? 3;
+  const maxActive = value.max_active ?? maxTop;
+  if (typeof maxTop !== "number" || typeof maxActive !== "number" || !Number.isInteger(maxTop) || !Number.isInteger(maxActive)) return null;
+  return {
+    path: value.path,
+    subject: typeof value.subject === "string" ? value.subject : "",
+    max_active: maxActive,
+    max_top: maxTop,
+    ...activeSection === void 0 ? {} : { active_section: activeSection },
+    ...value.require_start_here === true ? { require_start_here: true } : {}
+  };
+}
+function checkFocusView(root, name, view) {
+  const relative = view.path;
+  const focusPath = resolveVaultPath(root, relative);
+  if (focusPath === null) return [finding("error", "focus.boundary", `focus view \`${name}\` resolves outside the vault`, relative)];
+  if (!fs6.statSync(focusPath, { throwIfNoEntry: false })?.isFile()) {
+    return [finding("error", "focus.missing", `focus view \`${name}\` file is missing`, relative)];
+  }
+  const section = view.active_section ?? "Top of mind";
+  const items = activeItems(fs6.readFileSync(focusPath, "utf8"), section);
+  const maxTop = view.max_top;
+  const maxActive = view.max_active;
+  const findings = [];
+  if (items.length > maxTop) {
+    findings.push(finding("error", "focus.max-top", `focus view \`${name}\` has ${items.length} items; maximum is ${maxTop}`, relative));
+  }
+  const active = items.filter((item) => !/(?:—|-|\[)\s*next\b/i.test(item));
+  if (active.length > maxActive) {
+    findings.push(finding("error", "focus.max-active", `focus view \`${name}\` has ${active.length} active items; maximum is ${maxActive}`, relative));
+  }
+  if (view.require_start_here === true) {
+    const starts = items.filter((item) => item.toLocaleLowerCase().includes("start here"));
+    if (starts.length !== 1) {
+      findings.push(finding("error", "focus.start-here", `focus view \`${name}\` requires exactly one Start here item; found ${starts.length}`, relative));
+    }
+  }
+  return findings;
+}
+function selectFocus(vault, subject, view) {
+  validateAuthority(vault);
+  const { subjects, focus_views: views } = vault.contract;
+  if (!isUnknownRecord(views) || !Object.keys(views).length) throw new Error("no focus view configured");
+  if (!isUnknownRecord(subjects)) throw new Error("invalid subjects");
+  const selected = subject ?? (subjects.mode === "single" ? subjects.default : void 0);
+  if (!selected || !Array.isArray(subjects.values) || !subjects.values.includes(selected)) throw new Error("choose a declared subject");
+  const names = Object.keys(views);
+  const name = view ?? (names.length === 1 ? names[0] : void 0);
+  if (!name || !Object.hasOwn(views, name)) throw new Error("choose a declared focus view");
+  const record = views[name];
+  if (!isUnknownRecord(record) || record.subject !== selected) throw new Error("focus view does not match subject");
+  return resolveVaultPath(vault.root, record.path);
+}
+
+// src/knowledge-loom/cli.ts
+import path9 from "node:path";
+
+// src/knowledge-loom/sync.ts
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import fs8 from "node:fs";
+import os5 from "node:os";
+import path7 from "node:path";
+
+// src/knowledge-loom/audit.ts
+import fs7 from "node:fs";
 import path6 from "node:path";
 
 // src/knowledge-loom/content-checks.ts
@@ -8555,69 +8670,6 @@ async function runDeclaredContentCheck(vault, {
   return normalized.status === "pass" ? [passedFinding(adapterId, normalized.validationDate), ...normalized.findings] : normalized.findings;
 }
 
-// src/knowledge-loom/focus.ts
-import fs5 from "node:fs";
-var HEADING_RE = /^(#{2,3})\s+(.+?)\s*$/;
-function activeItems(text, sectionName) {
-  let inSection = false;
-  const items = [];
-  for (const line of text.split(/\r?\n/)) {
-    const match = line.match(HEADING_RE);
-    if (!match) continue;
-    const [, level, title] = match;
-    if (!level || !title) continue;
-    if (level === "##") {
-      inSection = title.trim().toLocaleLowerCase() === sectionName.trim().toLocaleLowerCase();
-    } else if (inSection) {
-      items.push(title.trim());
-    }
-  }
-  return items;
-}
-function parseFocusView(value) {
-  if (!isUnknownRecord(value) || typeof value.path !== "string") return null;
-  const activeSection = value.active_section ?? void 0;
-  if (activeSection !== void 0 && typeof activeSection !== "string") return null;
-  const maxTop = value.max_top ?? 3;
-  const maxActive = value.max_active ?? maxTop;
-  if (typeof maxTop !== "number" || typeof maxActive !== "number" || !Number.isInteger(maxTop) || !Number.isInteger(maxActive)) return null;
-  return {
-    path: value.path,
-    subject: typeof value.subject === "string" ? value.subject : "",
-    max_active: maxActive,
-    max_top: maxTop,
-    ...activeSection === void 0 ? {} : { active_section: activeSection },
-    ...value.require_start_here === true ? { require_start_here: true } : {}
-  };
-}
-function checkFocusView(root, name, view) {
-  const relative = view.path;
-  const focusPath = resolveVaultPath(root, relative);
-  if (focusPath === null) return [finding("error", "focus.boundary", `focus view \`${name}\` resolves outside the vault`, relative)];
-  if (!fs5.statSync(focusPath, { throwIfNoEntry: false })?.isFile()) {
-    return [finding("error", "focus.missing", `focus view \`${name}\` file is missing`, relative)];
-  }
-  const section = view.active_section ?? "Top of mind";
-  const items = activeItems(fs5.readFileSync(focusPath, "utf8"), section);
-  const maxTop = view.max_top;
-  const maxActive = view.max_active;
-  const findings = [];
-  if (items.length > maxTop) {
-    findings.push(finding("error", "focus.max-top", `focus view \`${name}\` has ${items.length} items; maximum is ${maxTop}`, relative));
-  }
-  const active = items.filter((item) => !/(?:—|-|\[)\s*next\b/i.test(item));
-  if (active.length > maxActive) {
-    findings.push(finding("error", "focus.max-active", `focus view \`${name}\` has ${active.length} active items; maximum is ${maxActive}`, relative));
-  }
-  if (view.require_start_here === true) {
-    const starts = items.filter((item) => item.toLocaleLowerCase().includes("start here"));
-    if (starts.length !== 1) {
-      findings.push(finding("error", "focus.start-here", `focus view \`${name}\` requires exactly one Start here item; found ${starts.length}`, relative));
-    }
-  }
-  return findings;
-}
-
 // src/knowledge-loom/audit.ts
 function escapeRegex(character) {
   return /[\\^$.*+?()[\]{}|]/.test(character) ? `\\${character}` : character;
@@ -8689,7 +8741,7 @@ function auditDeclaredFiles(root, values, {
     if (typeof relative !== "string" || !isVaultRelativePath(relative)) continue;
     const resolved = resolveVaultPath(root, relative);
     if (resolved === null) findings.push(finding("error", boundaryCode, boundaryMessage, relative));
-    else if (!fs6.statSync(resolved, { throwIfNoEntry: false })?.isFile()) findings.push(finding("error", missingCode, missingMessage, relative));
+    else if (!fs7.statSync(resolved, { throwIfNoEntry: false })?.isFile()) findings.push(finding("error", missingCode, missingMessage, relative));
   }
   return findings;
 }
@@ -8703,22 +8755,22 @@ function patternPrefix(patternValue) {
 }
 function walk(root) {
   const result = [];
-  if (!fs6.existsSync(root)) return result;
+  if (!fs7.existsSync(root)) return result;
   const visit = (current) => {
-    for (const entry of fs6.readdirSync(current, { withFileTypes: true })) {
+    for (const entry of fs7.readdirSync(current, { withFileTypes: true })) {
       const candidate = path6.join(current, entry.name);
       result.push(candidate);
       if (entry.isDirectory() && !entry.isSymbolicLink()) visit(candidate);
     }
   };
-  if (fs6.lstatSync(root).isDirectory() && !fs6.lstatSync(root).isSymbolicLink()) visit(root);
+  if (fs7.lstatSync(root).isDirectory() && !fs7.lstatSync(root).isSymbolicLink()) visit(root);
   else result.push(root);
   return result;
 }
 function globPaths(root, patternValue) {
   if (!/[*?[]/.test(patternValue)) {
     const candidate = path6.join(root, ...patternValue.split("/"));
-    return fs6.existsSync(candidate) ? [candidate] : [];
+    return fs7.existsSync(candidate) ? [candidate] : [];
   }
   const prefix = patternPrefix(patternValue);
   const searchRoot = path6.join(root, ...prefix);
@@ -8729,11 +8781,11 @@ function auditIndexLayout(root, env) {
   const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
   if (!directory || !indexPath || extra !== void 0) return "unavailable";
   try {
-    const shared = fs6.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
+    const shared = fs7.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
     if (!shared.length) return "ordinary";
     const file = path6.resolve(root, indexPath);
-    if (!fs6.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
-    const index = fs6.readFileSync(file);
+    if (!fs7.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
+    const index = fs7.readFileSync(file);
     return shared.some((name) => index.includes(Buffer.from(name.slice("sharedindex.".length), "hex"))) ? "split" : "ordinary";
   } catch {
     return "unavailable";
@@ -8753,7 +8805,7 @@ function inspectTrackedFiles(root, env = localGitEnvironment()) {
     if (!entry.startsWith("160000 ")) continue;
     const child = resolveVaultPath(root, relative);
     if (!child || child === canonicalPath(root)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
-    if (!fs6.existsSync(path6.join(child, ".git"))) continue;
+    if (!fs7.existsSync(path6.join(child, ".git"))) continue;
     const childEnv = submoduleGitEnvironment(root, env);
     const top = childEnv && gitOutput(child, ["rev-parse", "--show-toplevel"], childEnv)?.trimEnd();
     if (!childEnv || !top || canonicalPath(top) !== child) {
@@ -8809,7 +8861,7 @@ async function auditVault(vault, { registryPath } = {}) {
           findings.push(finding("error", "path.metadata-boundary", `profile \`${profileName}\` matched a file outside the vault`, relative));
           continue;
         }
-        if (!fs6.statSync(candidate, { throwIfNoEntry: false })?.isFile() || path6.extname(candidate).toLocaleLowerCase() !== ".md") continue;
+        if (!fs7.statSync(candidate, { throwIfNoEntry: false })?.isFile() || path6.extname(candidate).toLocaleLowerCase() !== ".md") continue;
         const key = `${profileName}\0${relative}`;
         if (checked.has(key)) continue;
         checked.add(key);
@@ -8841,7 +8893,7 @@ async function auditVault(vault, { registryPath } = {}) {
   const isGit = Boolean(gitRoot) && canonicalPath(gitRoot) === canonicalPath(root);
   if (history.type === "git" && !isGit) findings.push(finding("error", "git.missing", "contract requires Git but root is not a Git repository"));
   if (history.type === "none" && isGit) findings.push(finding("warning", "git.unconfigured", "root is a Git repository but contract declares no history"));
-  if (!isGit && fs6.lstatSync(path6.join(root, ".git"), { throwIfNoEntry: false })) {
+  if (!isGit && fs7.lstatSync(path6.join(root, ".git"), { throwIfNoEntry: false })) {
     findings.push(finding("error", "git.discovery-failed", "Git checks incomplete: cannot resolve the repository root"));
   } else if (isGit || gitRoot && contract.content_checks) {
     const tracked = inspectTrackedFiles(root);
@@ -8885,16 +8937,16 @@ async function synchronizeVault(vault, options = {}) {
   const localBranch = git2(vault.root, "symbolic-ref", "--short", "HEAD");
   const url = git2(vault.root, "remote", "get-url", "--", remote);
   if (git2(vault.root, "remote", "get-url", "--push", "--all", "--", remote) !== url) return { status: "pending", reason: "push destination differs from the authorized inbound destination" };
-  const key = createHash2("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
+  const key = createHash3("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
   const directory = canonicalPath(options.stateDir ?? path7.join(os5.homedir(), ".local", "state", "knowledge-loom"));
   const common = canonicalPath(git2(vault.root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (isWithin(vault.root, directory) || isWithin(common, directory)) throw new Error("operational state must stay outside the vault and its Git directory");
   const file = path7.join(directory, `sync-${key}.json`);
   const read = () => {
-    const stat = fs7.lstatSync(file, { throwIfNoEntry: false });
+    const stat = fs8.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return {};
     if (!stat.isFile() || stat.size > 262144) throw new Error("invalid pending state; preserve and inspect it");
-    const value = JSON.parse(fs7.readFileSync(file, "utf8"));
+    const value = JSON.parse(fs8.readFileSync(file, "utf8"));
     if (!isUnknownRecord(value) || value.schema_version !== 1) throw new Error("invalid pending state; preserve and inspect it");
     return value;
   };
@@ -8937,9 +8989,9 @@ async function synchronizeVault(vault, options = {}) {
     if (options.resolution) {
       const evidence = isUnknownRecord(state.evidence) ? state.evidence : {};
       if (state.status !== "needs-reconciliation" || evidence.ours !== head || typeof state.workspace !== "string" || !unchanged()) return save({ status: "pending", reason: "reconciliation is stale; rerun sync for current evidence" });
-      const stat = fs7.lstatSync(options.resolution);
+      const stat = fs8.lstatSync(options.resolution);
       if (!stat.isFile() || stat.size > 262144) throw new Error("resolution must be a bounded JSON file");
-      const decision = JSON.parse(fs7.readFileSync(options.resolution, "utf8"));
+      const decision = JSON.parse(fs8.readFileSync(options.resolution, "utf8"));
       if (!isUnknownRecord(decision) || decision.ours !== evidence.ours || decision.theirs !== evidence.theirs || typeof decision.rationale !== "string" || !decision.rationale.trim()) throw new Error("resolution requires exact ours/theirs revisions and evidence-based rationale");
       if (typeof decision.question === "string" && decision.question.trim()) return save({ status: "needs-reconciliation", question: decision.question, reason: decision.rationale });
       if (evidence.truncated === true) {
@@ -8955,10 +9007,10 @@ async function synchronizeVault(vault, options = {}) {
         if (!isUnknownRecord(item) || typeof item.path !== "string" || item.content !== null && typeof item.content !== "string" || item.path.split("/").some((part) => part.toLowerCase() === ".git")) throw new Error("invalid resolution file");
         const target = resolveVaultPath(workspace, item.path);
         if (!target) throw new Error("resolution path crosses workspace boundary");
-        if (item.content === null) fs7.rmSync(target, { force: true });
+        if (item.content === null) fs8.rmSync(target, { force: true });
         else {
-          fs7.mkdirSync(path7.dirname(target), { recursive: true });
-          fs7.writeFileSync(target, item.content);
+          fs8.mkdirSync(path7.dirname(target), { recursive: true });
+          fs8.writeFileSync(target, item.content);
         }
       }
       const conflicts = git2(workspace, "diff", "--name-only", "--diff-filter=U", "-z").split("\0").filter(Boolean);
@@ -8966,7 +9018,7 @@ async function synchronizeVault(vault, options = {}) {
       if (conflicts.some((file2) => !resolvedPaths.includes(file2))) return save({ status: "needs-reconciliation", reason: "unresolved textual conflicts require explicit file resolutions" });
       for (const file2 of conflicts) {
         const target = resolveVaultPath(workspace, file2);
-        if (target && fs7.existsSync(target) && /^(?:<{7}|={7}|>{7})(?: |$)/m.test(fs7.readFileSync(target, "utf8"))) return save({ status: "needs-reconciliation", reason: "unresolved conflict markers remain" });
+        if (target && fs8.existsSync(target) && /^(?:<{7}|={7}|>{7})(?: |$)/m.test(fs8.readFileSync(target, "utf8"))) return save({ status: "needs-reconciliation", reason: "unresolved conflict markers remain" });
       }
       await mutate(workspace, "add", "--all");
       const candidateVault = loadVault(workspace);
@@ -9024,8 +9076,8 @@ async function synchronizeVault(vault, options = {}) {
       const theirs = git2(vault.root, "rev-parse", ref);
       let previous = typeof state.remote_revision === "string" ? state.remote_revision : void 0;
       const observation = path7.join(directory, `${key}.json`);
-      if (!previous && fs7.existsSync(observation)) {
-        const record = JSON.parse(fs7.readFileSync(observation, "utf8"));
+      if (!previous && fs8.existsSync(observation)) {
+        const record = JSON.parse(fs8.readFileSync(observation, "utf8"));
         if (isUnknownRecord(record) && typeof record.remote_revision === "string") previous = record.remote_revision;
       }
       if (state.recovery_required === true || previous && !ancestor2(vault.root, previous, theirs)) return save({ status: "pending", recovery_required: true, reason: "remote history was rewritten; explicit recovery required" });
@@ -9035,14 +9087,14 @@ async function synchronizeVault(vault, options = {}) {
       const evidence = evidencePacket(vault.root, base, head, theirs);
       save({ remote_revision: theirs, evidence });
       if (!unchanged()) return save({ status: "pending", reason: "checkout changed while fetching; rerun sync" });
-      const workspace = fs7.mkdtempSync(path7.join(directory, "reconcile-"));
+      const workspace = fs8.mkdtempSync(path7.join(directory, "reconcile-"));
       save({ workspace, status: "pending", reason: "preparing isolated candidate" });
       if ((await run(directory, ["clone", "--no-hardlinks", "--no-checkout", "--", vault.root, workspace])).code !== 0) return save({ reason: "could not prepare isolated candidate" });
       await mutate(workspace, "-c", `core.hooksPath=${os5.devNull}`, "checkout", "--detach", head);
       for (const field of ["user.name", "user.email"]) await mutate(workspace, "config", field, git2(vault.root, "config", "--get", field));
       if ((await run(workspace, ["fetch", "--no-tags", "--", vault.root, ref])).code !== 0) return save({ reason: "could not copy observed revision" });
       const merged = await run(workspace, ["-c", `core.hooksPath=${os5.devNull}`, "merge", "--no-commit", "--no-ff", theirs]);
-      if (merged.code !== 0 && !fs7.existsSync(path7.join(workspace, ".git", "MERGE_HEAD"))) return save({ reason: "candidate merge failed; isolated work retained" });
+      if (merged.code !== 0 && !fs8.existsSync(path7.join(workspace, ".git", "MERGE_HEAD"))) return save({ reason: "candidate merge failed; isolated work retained" });
       return save({ status: "needs-reconciliation", reason: "review all three-way evidence for factual consistency, including textually clean merges", question: null });
     }
     return save({ failure, reason: "push failed; local reads, authorized edits and commits remain available" });
@@ -9072,7 +9124,7 @@ function evidencePacket(root, base, ours, theirs) {
 }
 
 // src/knowledge-loom/initializer.ts
-import fs8 from "node:fs";
+import fs9 from "node:fs";
 import path8 from "node:path";
 var DEFAULT_BODY = `# Vault policy
 
@@ -9095,13 +9147,13 @@ Describe naming, linking, metadata, and archival conventions.
 `;
 function discoverInstructionRoots(root) {
   for (const candidate of ["AGENTS.md", "LLM_CONTEXT.md", "CLAUDE.md"]) {
-    if (fs8.statSync(path8.join(root, candidate), { throwIfNoEntry: false })?.isFile()) return [candidate];
+    if (fs9.statSync(path8.join(root, candidate), { throwIfNoEntry: false })?.isFile()) return [candidate];
   }
   return [];
 }
 function discoverEntrypoints(root) {
   for (const candidate of ["INDEX.md", "Home.md", "README.md"]) {
-    if (fs8.statSync(path8.join(root, candidate), { throwIfNoEntry: false })?.isFile()) return [candidate];
+    if (fs9.statSync(path8.join(root, candidate), { throwIfNoEntry: false })?.isFile()) return [candidate];
   }
   return ["INDEX.md"];
 }
@@ -9140,24 +9192,26 @@ function buildContract(root, {
 function initializeVault(root, { contract, adopt, apply }) {
   const rootPath = canonicalPath(root);
   const contractPath = path8.join(rootPath, CONTRACT_NAME);
-  if (fs8.existsSync(contractPath)) throw new Error(`${contractPath} already exists`);
-  if (fs8.existsSync(rootPath) && fs8.readdirSync(rootPath).length && !adopt) {
+  if (fs9.existsSync(contractPath)) throw new Error(`${contractPath} already exists`);
+  if (fs9.existsSync(rootPath) && fs9.readdirSync(rootPath).length && !adopt) {
     throw new Error("target is not empty; use adoption mode for an existing vault");
   }
   const rendered = renderContract(contract, DEFAULT_BODY);
   if (apply) {
-    fs8.mkdirSync(rootPath, { recursive: true });
-    fs8.writeFileSync(contractPath, rendered, "utf8");
+    fs9.mkdirSync(rootPath, { recursive: true });
+    fs9.writeFileSync(contractPath, rendered, "utf8");
     const indexPath = path8.join(rootPath, "INDEX.md");
-    if (!adopt && !fs8.existsSync(indexPath)) fs8.writeFileSync(indexPath, "# Index\n\n- Add vault entrypoints here.\n", "utf8");
+    if (!adopt && !fs9.existsSync(indexPath)) fs9.writeFileSync(indexPath, "# Index\n\n- Add vault entrypoints here.\n", "utf8");
   }
   return [contractPath, rendered];
 }
 
 // src/knowledge-loom/cli.ts
-var HELP = `usage: knowledge-loom {sync,access,with-vault-lock,audit,probe,resolve,register,associate,init} ...
+var HELP = `usage: knowledge-loom {govern,focus,sync,access,with-vault-lock,audit,probe,resolve,register,associate,init} ...
 
 commands:
+  govern      bind a local governance snapshot to this session and operation
+  focus       resolve one subject and view without reading its contents
   sync        publish committed knowledge or prepare isolated reconciliation
   access      prepare a vault for retrieval with an authorized daily refresh
   with-vault-lock  run a cooperative writer under the shared mutation lock
@@ -9169,12 +9223,14 @@ commands:
   init        preview or initialize a vault contract
 `;
 var COMMAND_HELP = {
-  sync: "usage: knowledge-loom sync [selector] [--registry PATH] [--state-dir PATH] [--json] [--status] [--resolution PATH]\n",
+  govern: "usage: knowledge-loom govern root --operation access|sync --session NONCE [--registry PATH]\n",
+  focus: "usage: knowledge-loom focus root [--subject SUBJECT] [--view NAME] [--registry PATH]\n",
+  sync: "usage: knowledge-loom sync [selector] [--registry PATH] [--session NONCE --governed EVIDENCE] [--state-dir PATH] [--json] [--status] [--resolution PATH]\n",
   "with-vault-lock": "usage: knowledge-loom with-vault-lock [selector] [--registry PATH] -- executable [arguments ...]\n",
-  access: "usage: knowledge-loom access [selector] [--registry PATH] [--state-dir PATH] [--json] [--status] [--enable-inbound --remote NAME --branch NAME [--apply]]\n",
+  access: "usage: knowledge-loom access [selector] [--registry PATH] [--session NONCE --governed EVIDENCE] [--state-dir PATH] [--json] [--status] [--enable-inbound --remote NAME --branch NAME [--apply]]\n",
   audit: "usage: knowledge-loom audit [selector] [--registry PATH] [--json]\n",
   probe: "usage: knowledge-loom probe [--registry PATH]\n",
-  resolve: "usage: knowledge-loom resolve [selector] [--registry PATH]\n",
+  resolve: "usage: knowledge-loom resolve [selector | --id ID] [--registry PATH]\n",
   register: "usage: knowledge-loom register vault_id path [--registry PATH] [--apply]\n",
   associate: "usage: knowledge-loom associate vault_id project_path [--registry PATH] [--replace] [--apply]\n",
   init: "usage: knowledge-loom init path --vault-id ID --title TITLE --subject SUBJECT [--subject SUBJECT ...] [--write-policy POLICY] [--current-state-policy POLICY] [--history TYPE] [--adopt] [--apply]\n"
@@ -9205,6 +9261,10 @@ function parseArguments(arguments_) {
   const options = { help: false, command: command2, positional: [], subject: [] };
   const flags = new Set(command2 === "sync" ? ["--json", "--status"] : command2 === "access" ? ["--json", "--enable-inbound", "--apply", "--status"] : command2 === "audit" ? ["--json"] : command2 === "init" ? ["--adopt", "--apply"] : command2 === "register" ? ["--apply"] : command2 === "associate" ? ["--replace", "--apply"] : []);
   const valueOptions = /* @__PURE__ */ new Set(["--registry"]);
+  if (command2 === "resolve") valueOptions.add("--id");
+  if (command2 === "focus") for (const name of ["--view", "--subject"]) valueOptions.add(name);
+  if (command2 === "govern") for (const name of ["--session", "--operation"]) valueOptions.add(name);
+  if (command2 === "access" || command2 === "sync") for (const name of ["--session", "--governed"]) valueOptions.add(name);
   if (command2 === "sync") for (const name of ["--state-dir", "--resolution"]) valueOptions.add(name);
   if (command2 === "access") for (const name of ["--state-dir", "--remote", "--branch"]) valueOptions.add(name);
   if (command2 === "init") {
@@ -9226,9 +9286,11 @@ function parseArguments(arguments_) {
     const name = equals > 0 ? token.slice(0, equals) : token;
     if (valueOptions.has(name)) {
       const value = equals > 0 ? token.slice(equals + 1) : arguments_[++index];
-      if (value === void 0 || value.startsWith("--")) throw new Error(`${name} requires a value`);
+      if (!value || value.startsWith("--")) throw new Error(`${name} requires a value`);
       const key = name.slice(2).replaceAll("-", "_");
-      if (key === "subject") options.subject.push(value);
+      if (key !== "subject" && Object.hasOwn(options, key)) throw new Error("duplicate " + name);
+      if (key === "session" || key === "governed" || key === "operation" || key === "view" || key === "id") options[key] = value;
+      else if (key === "subject") options.subject.push(value);
       else if (key === "resolution") options.resolution = value;
       else if (key === "state_dir") options.state_dir = value;
       else if (key === "remote") options.remote = value;
@@ -9274,9 +9336,18 @@ async function runCli(arguments_ = process.argv.slice(2), { cwd = process.cwd(),
       }
       return locked.value;
     }
+    if (options.command === "govern" || options.command === "focus") {
+      requirePositionals(options, 1, COMMAND_HELP[options.command]);
+      const vault = resolveVault(options.positional[0], { cwd, registryPath: options.registry });
+      if (options.subject.length > 1) throw new Error("choose one subject");
+      const result = options.command === "govern" ? governanceEvidence(vault, options.operation ?? "", options) : selectFocus(vault, options.subject[0], options.view);
+      stdout.write(result + "\n");
+      return 0;
+    }
     if (options.command === "sync") {
       if (options.positional.length > 1 || options.status && options.resolution) throw new Error(COMMAND_HELP.sync.trim());
       const vault = resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry });
+      if (!options.status) requireGovernance(vault, "sync", options);
       const result = await synchronizeVault(vault, { stateDir: options.state_dir, registryPath: options.registry, statusOnly: options.status === true, resolution: options.resolution, now });
       stdout.write(options.json ? `${JSON.stringify(result)}
 ` : `${result.status} ${vault.root}
@@ -9290,6 +9361,7 @@ async function runCli(arguments_ = process.argv.slice(2), { cwd = process.cwd(),
       if (!options.enable_inbound && (options.apply || options.remote || options.branch)) throw new Error("--apply, --remote and --branch require --enable-inbound");
       if (options.enable_inbound && options.status) throw new Error("--status cannot enable inbound access");
       if (options.enable_inbound && (!vault || !options.remote || !options.branch)) throw new Error("enabling inbound requires a vault, --remote and --branch");
+      if (vault && !options.status) requireGovernance(vault, "access", options);
       const result = options.enable_inbound && vault ? await configureInbound(vault, options.remote, options.branch, options.apply === true) : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true }) : { schema_version: 1, root: null, status: "not-applicable" };
       const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
       stdout.write(options.json ? `${JSON.stringify(result)}
@@ -9305,6 +9377,11 @@ async function runCli(arguments_ = process.argv.slice(2), { cwd = process.cwd(),
       return findings2.some((item) => item.severity === "error") ? 1 : 0;
     }
     if (options.command === "resolve") {
+      if (options.id) {
+        requirePositionals(options, 0, COMMAND_HELP.resolve);
+        stdout.write(resolveId(options.id, options.registry).root + "\n");
+        return 0;
+      }
       if (options.positional.length > 1) throw new Error(COMMAND_HELP.resolve.trim());
       stdout.write(`${resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry }).root}
 `);

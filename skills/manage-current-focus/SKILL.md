@@ -14,22 +14,20 @@ parallel work.
 
 Resolve this `SKILL.md` to its canonical path, following symlinks. Set `<skill-root>` to the
 directory containing that canonical file. Read `<skill-root>/references/protocol.md` completely.
-From the active project directory, inspect
-`node "<skill-root>/scripts/knowledge-loom.mjs" resolve --help`, then run `resolve`, appending a
-selector only when one was supplied. Treat its returned canonical root as the only selected vault.
-Read its contract and instruction roots, then follow **Prepare inbound access** before loading the
-selected focus view and linked current notes. For explicit read-only work, use only
-`access <vault-path> --status --json` and the review branch. After
-integration, reload governing files before reasoning from the updated view. Stop vault work on
-any resolution error.
+From the original project directory use this runner's `resolve` with the supplied selector.
+Pin the canonical root. Carry the same absolute `--registry PATH` through resolve, focus,
+govern, access, audit, sync and every route or retry. Read only the contract and all instruction
+roots first. If no view exists, report unconfigured and stop.
 
-- Use an explicitly named view when provided.
-- Use the only configured view when exactly one exists.
-- Ask when multiple views are plausible.
-- Never merge personal and shared views automatically.
-
-If the vault declares no focus view, report that focus management is not configured and propose
-initialization as separate follow-up work.
+Before loading any view, navigation or linked note, confirm read permission for the subject
+and view. Ask for an explicit subject in a multi-subject vault even with one view. Ask for a
+view whenever several exist even if only one seems relevant. Honor all explicit choices.
+Run `node "<skill-root>/scripts/knowledge-loom.mjs" focus ROOT [--subject SUBJECT] [--view NAME] --registry PATH`.
+Stop on unknown names, mismatch, uncertain permission or any error. The command validates
+metadata only. Follow **Prepare inbound access** with its governance gate. Explicit read-only
+work uses only `access ROOT --status --json` and review. After integration or update reread
+governance and repeat selection and permission checks before reading the returned path.
+Check each linked note's scope separately.
 
 ## Select review or update
 
@@ -82,7 +80,7 @@ records the accepted state change and explicit displacement.
 After an edit, run:
 
 ```bash
-node "<skill-root>/scripts/knowledge-loom.mjs" audit <vault-path>
+node "<skill-root>/scripts/knowledge-loom.mjs" audit <vault-path> --registry PATH
 ```
 
 Confirm WIP limits, unique Start here, source links, explicit displacement, and the selected

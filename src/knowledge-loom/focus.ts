@@ -1,8 +1,9 @@
+import { validateAuthority } from "./access.js";
 import fs from "node:fs";
 
 import { finding, isUnknownRecord } from "./contract.js";
 import { resolveVaultPath } from "./pathing.js";
-import type { Finding, FocusView } from "./types.js";
+import type { Finding, FocusView, LoadedVault } from "./types.js";
 
 const HEADING_RE = /^(#{2,3})\s+(.+?)\s*$/;
 
@@ -69,4 +70,19 @@ export function checkFocusView(root: string, name: string, view: FocusView): Fin
     }
   }
   return findings;
+}
+
+export function selectFocus(vault: LoadedVault, subject?: string, view?: string): string {
+  validateAuthority(vault);
+  const { subjects, focus_views: views } = vault.contract;
+  if (!isUnknownRecord(views) || !Object.keys(views).length) throw new Error("no focus view configured");
+  if (!isUnknownRecord(subjects)) throw new Error("invalid subjects");
+  const selected = subject ?? (subjects.mode === "single" ? subjects.default : undefined);
+  if (!selected || !Array.isArray(subjects.values) || !subjects.values.includes(selected)) throw new Error("choose a declared subject");
+  const names = Object.keys(views);
+  const name = view ?? (names.length === 1 ? names[0] : undefined);
+  if (!name || !Object.hasOwn(views, name)) throw new Error("choose a declared focus view");
+  const record = views[name];
+  if (!isUnknownRecord(record) || record.subject !== selected) throw new Error("focus view does not match subject");
+  return resolveVaultPath(vault.root, record.path)!;
 }

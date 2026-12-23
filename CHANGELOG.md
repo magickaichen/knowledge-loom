@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.10.2
+
+- Reject ambiguous bare selectors and mismatched registered identities. Use `resolve --id ID`
+  for an ID or an absolute path for a directory.
+- Start both runtime routes locally. Ordinary access and sync now require fresh governance
+  evidence. [Upgrade the external command and routing blocks](docs/runtime-maintenance.md#upgrade-from-0101)
+  alongside the skills before resuming maintenance.
+- Activate each entry independently. Registry-only setup ends after verifying the requested
+  registry change. Setup audits through its own runner.
+- Resolve focus subject and view before reading content. Keep one registry through publication.
+
 ## v0.10.1
 
 ### Fixed

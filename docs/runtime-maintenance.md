@@ -67,8 +67,7 @@ When automatic applicability selects a vault for the hook event's `cwd`, both ru
 **applicability notice**: appended after the routing block at SessionStart, and alone on every
 UserPromptSubmit. The notice names the vault ID, canonical root, and selection source (ancestor
 contract or registry association, including the main-checkout equivalent of a linked worktree),
-and asks for vault activation through the `use-knowledge-vault` skill call when a request is
-substantive and the session has not activated yet. Each prompt recomputes the notice from its own
+and prompts `use-knowledge-vault` for automatic substantive work without an active entry. Each prompt recomputes the notice from its own
 `cwd` and the current registry, so a directory change or registry edit takes effect on the next
 prompt. The hook keeps no session state.
 
@@ -77,6 +76,17 @@ vault access, or note read. Without an applicable vault, UserPromptSubmit return
 SessionStart returns the routing block alone. An unreadable registry, invalid contract, or any other
 resolution error yields the same output, so the notice never blocks a prompt. The notice is a
 reminder; the probe and route remain authoritative for vault selection.
+
+## Upgrade from 0.10.1
+
+Pause old sessions and hooks before vault work. Standalone users replace each installed skill
+with the trusted release. Managed users preview and apply setup from the new build with the
+matching old source as above. This replaces the external executable and both managed blocks
+but preserves the adopted version. Separately authorize the installation owner's release
+update (`maintenance.cjs use` outside vault work) or stay paused. Check both homes and actual
+canonical skill paths in fresh sessions. Verify local routing and the bundled `govern` command
+against a synthetic vault before resuming. If an old command, hook or block remains, stop.
+Updating skills alone leaves external routing unchanged.
 
 ## Strict read-only work
 
@@ -133,15 +143,21 @@ node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime codex -
 node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime claude --mode project
 ```
 
-By default, `skill` checks releases even for standalone use without a selected vault. `project`
-uses only an ancestor contract or registered project association; no applicable vault means no
-maintenance request. Pass `--selector` only for an explicitly selected vault and `--registry` for a
-supplied registry. Selection and governing authority validation precede maintenance work. The result
-reports release and vault states separately. Resolve the installed skill's canonical path again after
-each call. Reread the contract and instruction roots before retrieval when the route reports vault
-status `integrated` or release status `updated`, because those states mean the governing files
-may have changed; otherwise retrieval follows the files that the `use-knowledge-vault` skill
-loaded at vault activation, which lasts until that context is lost.
+Both calls default to local observation. Use `--operation read-only` explicitly on first contact.
+Pass the same absolute registry throughout. For a selected vault, read all governing files and
+follow [Prepare inbound access](../references/protocol.md#prepare-inbound-access). After approval,
+a Codex project call looks like this (use a fresh session per request and fresh evidence each attempt).
+
+```sh
+session="codex/$(uuidgen)"
+evidence=$(node "$runner" govern "$root" --registry "$registry" --session "$session" --operation access) &&
+node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime codex --mode project \
+  --selector "$root" --registry "$registry" --session "$session" --governed "$evidence" --operation access
+```
+
+Use `claude/` with Claude. For publication, change both operations to sync. Renew evidence for
+every retry. Inspect release and vault separately. On `updated`, reload the canonical skill,
+contract and all instruction roots before retrying. On `integrated`, reread governance before retrieval.
 
 Run the route at every actual access, including later accesses in a continuing session. The shared
 coordinator performs at most one due release observation per elapsed seven days and a vault check

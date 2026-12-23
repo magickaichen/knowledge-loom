@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { PACKAGE_ROOT, temporaryDirectory, copyReleaseFixture } from "./helpers.ts";
+import { routed, copyFixture, PACKAGE_ROOT, temporaryDirectory, copyReleaseFixture } from "./helpers.ts";
 
 function cli(home: string, ...args: string[]) {
   const result = spawnSync(process.execPath, ["dist/maintenance.cjs", ...args, "--home", home], { cwd: PACKAGE_ROOT, encoding: "utf8" });
@@ -120,7 +120,12 @@ test("external access works with an old skill and shares release/daily checks ac
   const other = path.join(home, "other"); git(home, "clone", remote, other);
   let now = 1_800_000_000_000, lookups = 0;
   const ports = { cwd: vault, now: () => now, releases: { async list() { lookups++; return [{ version: "0.7.0", published: true, prerelease: false, revision: "a".repeat(40) }]; }, async stage(_release: unknown, target: string) { fs.cpSync(source, target, { recursive: true }); } } };
-  const access = (runtime: string, extra: string[] = []) => runRuntime("route", ["--home", home, "--runtime", runtime, ...extra], ports) as Promise<any>;
+  const access = (runtime: string, extra: string[] = []) => {
+    const operation = extra.includes("--operation") ? extra[extra.indexOf("--operation") + 1] : "access";
+    const args = operation === "read-only" ? ["--home", home, "--runtime", runtime, ...extra]
+      : [...routed(home, vault, runtime, operation), ...extra.filter(value => value !== "--operation" && value !== operation)];
+    return runRuntime("route", args, ports) as Promise<any>;
+  };
   const first = await access("codex", ["--loaded-version", "0.6.0"]);
   assert.equal(first.release.installedVersion, "0.7.0"); assert.equal(first.release.loadedVersion, "0.6.0"); assert.equal(first.vault.status, "current");
   const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
@@ -271,9 +276,13 @@ test("migration of an existing runtime-specific bootstrap keeps shared skills tr
   assert.equal(fs.realpathSync(shared), fs.realpathSync(path.join(legacy, "use-knowledge-vault")));
   for (const installation of status.installations) assert.equal(fs.readlinkSync(installation.target), path.join(home, ".local/share/knowledge-loom/current/skills", path.basename(installation.target)));
   const { runRuntime } = await import("../src/maintenance/runtime.ts");
-  const updated = await runRuntime("route", ["--home", home, "--mode", "skill"], { cwd: home, releases: { async list() { return [{ version: "0.9.0", published: true, prerelease: false, revision: "b".repeat(40) }]; }, async stage(_release: unknown, target: string) {
+  const vault = copyFixture("single-proactive", path.join(home, "vault"));
+  const initial = [...routed(home, vault), "--mode", "skill"];
+  const updated = await runRuntime("route", initial, { cwd: vault, releases: { async list() { return [{ version: "0.9.0", published: true, prerelease: false, revision: "b".repeat(40) }]; }, async stage(_release: unknown, target: string) {
     fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(target, "skills"), { recursive: true }); fs.writeFileSync(path.join(target, "package.json"), '{"version":"0.9.0"}');
   } } }) as any;
+  assert.equal(updated.vault.status, "governance-required");
+  await assert.rejects(runRuntime("route", initial, { cwd: vault }), /installed release changed/);
   assert.equal(updated.release.status, "updated"); assert.equal(updated.release.installedVersion, "0.9.0");
   assert.equal(fs.realpathSync(shared), fs.realpathSync(path.join(legacy, "use-knowledge-vault")));
 });
@@ -289,7 +298,7 @@ test("verified advisories return to the active runtime before vault operations a
     fs.writeFileSync(path.join(target, "package.json"), '{"version":"0.8.0"}');
     fs.writeFileSync(path.join(target, "data-integrity-advisories.json"), JSON.stringify([{ id: "example", affectedVersions: ["0.8.0"], message: "Synthetic advisory requiring operation assessment.", url: "https://github.com/magickaichen/knowledge-loom/issues/47" }]));
   } } };
-  const paused = await runRuntime("route", ["--home", home], ports) as any;
+  const paused = await runRuntime("route", routed(home, vault), ports) as any;
   assert.equal(paused.vault.status, "advisory-assessment-required");
   assert.equal(paused.release.advisories[0].id, "example");
   const decision = path.join(home, "assessment.json");
@@ -304,9 +313,9 @@ test("verified advisories return to the active runtime before vault operations a
   await assert.rejects(runRuntime("route", [...strict, "--advisory-assessment", matching], ports), /read-only/);
   assert.equal((await runRuntime("route", strict, ports) as any).vault.status, "advisory-assessment-required");
   await assert.rejects(runRuntime("route", [...strict, "--operation", "sync"], ports), /operation/);
-  const allowed = await runRuntime("route", ["--home", home, "--advisory-assessment", decision], ports) as any;
+  const allowed = await runRuntime("route", [...routed(home, vault), "--advisory-assessment", decision], ports) as any;
   assert.equal(allowed.vault.status, "not-enabled");
-  await assert.rejects(runRuntime("route", ["--home", home, "--operation", "sync", "--advisory-assessment", decision], ports), /assessment/);
+  await assert.rejects(runRuntime("route", [...routed(home, vault, "codex", "sync"), "--advisory-assessment", decision], ports), /assessment/);
 });
 test("setup reports a busy maintenance owner without writing pending runtime configuration", async (t) => {
   const { runRuntime } = await import("../src/maintenance/runtime.ts");
@@ -316,7 +325,8 @@ test("setup reports a busy maintenance owner without writing pending runtime con
   let release!: () => void, started!: () => void;
   const inFlight = new Promise<void>((resolve) => { started = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const work = runRuntime("route", ["--home", home, "--mode", "skill"], { cwd: home, releases: { async list() { started(); await held; return []; }, async stage() {} } });
+  const vault = copyFixture("single-proactive", path.join(home, "vault"));
+  const work = runRuntime("route", [...routed(home, vault), "--mode", "skill"], { cwd: vault, releases: { async list() { started(); await held; return []; }, async stage() {} } });
   await inFlight;
   try {
     const result = spawnSync(process.execPath, ["dist/maintenance.cjs", "setup", "--home", home, "--source", PACKAGE_ROOT, "--apply"], { encoding: "utf8", timeout: 20_000 });

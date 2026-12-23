@@ -17,14 +17,20 @@ directory containing that canonical file. Read `<skill-root>/references/protocol
 
 ## Select the flow
 
+For registration or association alone, read the existing contract and every instruction root
+locally. Verify registration against the supplied path and ID, or resolve the association target
+with `resolve --id ID`. Preview only `register ID ROOT` or `associate ID PROJECT` with the same
+absolute `--registry PATH`. Apply only the exact approved preview with `--apply`. Verify the
+registry record and canonical root with this runner's `resolve --id ID`, and check the requested
+association from the project with `probe`. Report the result and stop before discovery or init.
+
 For an ordinary setup or create request, run the protocol's **Bootstrap a useful vault** workflow.
 The invocation is the complete product input. Infer safe setup values and include them in the one
 preview; multiple registered vaults do not require a preliminary selection question. Ask separately
 only when no safe proposal can resolve identity, destination, privacy, or lifecycle authority.
 
 Use contract-only governance initialization only when the user explicitly requests an empty
-contract. Use adoption mode for an existing non-empty vault. A standalone registration or
-project-association request skips bootstrap and changes only the requested registry state.
+contract. Use adoption mode for an existing non-empty vault.
 
 ## Prepare one preview
 
@@ -51,10 +57,10 @@ Rerun the exact previewed `init` command with `--apply`, then write the previewe
 canonical notes, navigation, and current focus. Preserve existing content during adoption.
 
 Run registration and applicable association without `--apply`; apply each only when its output
-matches the approved preview. Stop on a conflict and preserve the valid partial result. A standalone
-registration or association request receives its own preview before application.
+matches the approved preview. Stop on a conflict and preserve the valid partial result.
 
-Run `audit-knowledge-vault`. If Git is enabled, preserve unrelated changes and follow the protocol's
+Read the resulting contract and instruction roots. Run the combined audit once with
+`node "<skill-root>/scripts/knowledge-loom.mjs" audit ROOT --registry PATH` on the canonical root. If Git is enabled, preserve unrelated changes and follow the protocol's
 lifecycle rules. Report the exact discovery, preview, population, registration, association, audit,
 commit, sync, and backup state. Apply the protocol's completion condition; a placeholder index is
 not a completed setup.

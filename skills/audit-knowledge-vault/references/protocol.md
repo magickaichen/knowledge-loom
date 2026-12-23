@@ -69,9 +69,13 @@ it. Treat implementation, planning, prioritization, review, research synthesis, 
 durable communication as substantive. Transient conversation that cannot reuse or produce durable
 context does not enter the loop.
 
-Vault activation starts with the `use-knowledge-vault` skill call, which loads the selected vault's
-contract, instruction roots, and navigation. A session without vault activation makes that call
-before its next vault access.
+For automatic substantive work, vault activation starts with the `use-knowledge-vault` skill call.
+Each explicit entry activates independently with its own bundled runner and protocol. Read the
+selected contract and all instruction roots locally before any maintenance or content retrieval.
+Setup without a contract follows bootstrap or adoption first. Registry-only requests end after
+verification of the requested registry change. Keep one activation, one authorized inbound
+operation and one combined audit per change even when several skills are available. Never
+invoke a sibling skill as a prerequisite.
 
 An applicability notice is an optional runtime delivery of the automatic applicability result for
 the current directory. It prompts vault use without selecting the vault: the applicability probe
@@ -87,7 +91,9 @@ precedence.
 
 Resolve a vault deterministically:
 
-1. Use an explicit path or registry ID supplied by the user or invoking wrapper.
+1. Use an explicit path or registry ID supplied by the user or invoking wrapper. A bare value
+   matching both must identify the same canonical root. On ambiguity ask for `./path`, an
+   absolute path or `resolve --id ID`. Registered IDs must match the contract.
 2. Otherwise use the nearest ancestor containing `KNOWLEDGE_VAULT.md`.
 3. Otherwise use the nearest project association in the registry. Match the current path first.
    For a linked Git worktree with no direct match, use its Git common directory to match the
@@ -96,7 +102,10 @@ Resolve a vault deterministically:
 5. If multiple candidates remain, ask for a selection. If a matching association is invalid, stop
    and report it instead of falling back.
 
-Never select a vault from topic similarity. Never combine vaults without explicit authorization.
+Run from the original project directory. Pin the returned canonical root and absolute registry
+path. Pass that root and the same `--registry PATH` to every later command, including status,
+govern, focus, access, lock, audit, sync, maintenance and retries. Stop on identity or registry
+drift and resolve anew. Never select a vault from topic similarity. Never combine vaults without explicit authorization.
 Project associations select a registered vault; they do not extend that vault's read, write, sync,
 or backup authority. One main-checkout association covers its linked worktrees; a direct worktree
 association remains the nearest match.
@@ -114,14 +123,18 @@ context pointers, the boundary checks, and the remaining steps. Vault activation
 context is lost.
 
 1. Read `KNOWLEDGE_VAULT.md` completely.
-2. Resolve declared paths inside the vault boundary, then read its instruction roots and
-   navigation entrypoints. Follow every instruction-root context pointer whose stated trigger
-   matches the request. Stop vault access when an absolute path, traversal, or symlink escapes the
-   selected root.
-3. Select the correct subject before applying personal facts.
+2. Resolve declared paths inside the vault boundary and read every instruction root. Stop
+   when an absolute path, traversal, or symlink escapes the selected root.
+3. Select the correct subject before applying personal facts. For current attention, complete
+   the subject, view and permission checks below before opening navigation or linked content.
+   Within authorized scope read navigation entrypoints and follow every instruction-root
+   context pointer whose stated trigger matches the request.
 4. **Route before ranking.** A request can trigger more than one route; carry every triggered
    route's mandatory evidence into the result:
-   - **Current attention:** read the declared focus view first, then follow its cited project or
+   - **Current attention:** before navigation, view contents or linked notes, confirm permission
+     and run `focus ROOT [--subject SUBJECT] [--view NAME]`. Require explicit subject in a
+     multi-subject vault and explicit view for multiple views, independently. Ask for missing
+     choices and stop on unknown or mismatched values. Read only the authorized view and its project or
      decision notes for rationale. For a prioritization question about a named project, both the
      focus view and that project's note are mandatory. The focus view owns attention; linked notes
      own history.
@@ -163,12 +176,32 @@ entire operation local, starting before activation. Use only observational maint
 and any unknown remote state. Skip refresh, integration, installation, writes and publication.
 Stop if the installed tools cannot honor this boundary.
 
+For ordinary authorized retrieval or publication, apply this gate before each operation.
+
+- Confirm that the request, contract and every instruction root permit the intended operation,
+  including any remote contact and release maintenance. When forbidden or uncertain stay local,
+  report the limitation and stop the affected operation. Use only trusted local tools.
+- Choose a fresh per-request session value (runtime name followed by `/` and a unique nonce).
+  Run `govern ROOT --registry PATH --session SESSION --operation access` locally, substituting
+  `sync` for publication. Pass its output as `--governed EVIDENCE` with the same `--session SESSION`
+  to the corresponding command. This five-minute snapshot checks the root, registry, governance
+  files, session and operation. The caller interprets prose and must discard evidence after use,
+  scope changes, updates or lost context. Renew the snapshot on every retry, retaining the
+  session only for the same request (including its advisory assessment). It is a consistency check, not an access control.
+- With managed routing, use the authorized route with `--selector ROOT` and explicit operation
+  in place of the corresponding runner access or sync. A preliminary read-only route cannot
+  satisfy ordinary access. Reuse an authorized project result only within this same request,
+  session, root, registry, operation and unchanged governance. After a release update reload
+  the canonical skill and governing files and repeat the gate before continuing. Stop if an
+  installed command lacks these safeguards.
+
 For ordinary authorized retrieval:
 
 1. Resolve one vault using the applicable selection mode. Read its contract and instruction roots
    before the first inbound access of a vault activation; their policy governs whether the
    operation is authorized.
-2. Invoke `access` on the selected canonical root before reading knowledge. Without a selector it
+2. Invoke the governed `access` command on the selected canonical root before reading knowledge.
+   Without a selector it
    uses automatic applicability only; explicit operations resolve first and pass the root. Missing
    `sync.inbound` returns `not-enabled` without fetching. Offer a previewed migration when enabling
    inbound behavior is within the user's request.
@@ -272,7 +305,8 @@ hunks. After a write:
 2. Review the diff.
 3. Stage only task-owned paths or hunks.
 4. Commit only when the contract requires it.
-5. Run declared sync and backup lifecycle adapters in order. For failed pushes, pending sync, or
+5. For Git publication apply the sync governance gate in **Prepare inbound access**.
+   Run declared sync and backup lifecycle adapters in order. For failed pushes, pending sync, or
    divergence, follow [Pending synchronization](synchronization.md) through resolution or a
    durable pending state before reporting completion.
 6. Verify each adapter's result.
