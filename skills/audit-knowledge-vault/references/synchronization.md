@@ -70,7 +70,7 @@ returns; retain pending work instead of looping publication attempts in the same
    `files`, naming the exact claims and missing deciding evidence. Run sync with that resolution
    to persist the question and pending state, then ask the user that specific question. Technical
    failures, independent additions, and clean text alone do not justify a factual question.
-6. Renew governance evidence and invoke `sync <vault-root> --session SESSION --governed EVIDENCE --resolution <json-path> --json`. It checks the pinned revisions,
+6. Renew governance evidence with the same `--resolution <json-path>` and invoke `sync <vault-root> --session SESSION --governed EVIDENCE --resolution <json-path> --json`. It checks the pinned revisions,
    audits the candidate with the declared content checker and registry, and rechecks checkout
    revision, authority, active mutation state, and edits before applying. During reconciliation
    it rechecks the pinned remote before application; changed remote history keeps work pending. It publishes only the

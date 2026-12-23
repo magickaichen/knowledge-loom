@@ -17,9 +17,9 @@ directory containing that canonical file. Read `<skill-root>/references/protocol
 
 ## Select the flow
 
-For registration or association alone, read the existing contract and every instruction root
-locally. Verify registration against the supplied path and ID, or resolve the association target
-with `resolve --id ID`. Preview only `register ID ROOT` or `associate ID PROJECT` with the same
+For registration or association alone, resolve the supplied path or use `resolve --id ID`
+for an association. Stop on any error. Verify the identity and read the existing contract
+and every instruction root locally. Preview only `register ID ROOT` or `associate ID PROJECT` with the same
 absolute `--registry PATH`. Apply only the exact approved preview with `--apply`. Verify the
 registry record and canonical root with this runner's `resolve --id ID`, and check the requested
 association from the project with `probe`. Report the result and stop before discovery or init.

@@ -71,7 +71,9 @@ context does not enter the loop.
 
 For automatic substantive work, vault activation starts with the `use-knowledge-vault` skill call.
 Each explicit entry activates independently with its own bundled runner and protocol. Read the
-selected contract and all instruction roots locally before any maintenance or content retrieval.
+selected contract locally. Before opening instruction bodies, reject any focus view sharing
+a canonical path with an instruction root. Stop on resolution errors. Read every instruction
+root before any maintenance or content retrieval.
 Setup without a contract follows bootstrap or adoption first. Registry-only requests end after
 verification of the requested registry change. Keep one activation, one authorized inbound
 operation and one combined audit per change even when several skills are available. Never
@@ -185,7 +187,10 @@ For ordinary authorized retrieval or publication, apply this gate before each op
   Run `govern ROOT --registry PATH --session SESSION --operation access` locally, substituting
   `sync` for publication. Pass its output as `--governed EVIDENCE` with the same `--session SESSION`
   to the corresponding command. This five-minute snapshot checks the root, registry, governance
-  files, session and operation. The caller interprets prose and must discard evidence after use,
+  files, session, operation, Git branch and effective fetch and push destinations.
+  For inbound configuration repeat the exact `--enable-inbound --remote NAME --branch NAME`
+  flags on govern and access, including `--apply` only for the approved application.
+  For reconciliation pass the same `--resolution PATH` on govern and sync. The caller interprets prose and must discard evidence after use,
   scope changes, updates or lost context. Renew the snapshot on every retry, retaining the
   session only for the same request (including its advisory assessment). It is a consistency check, not an access control.
 - With managed routing, use the authorized route with `--selector ROOT` and explicit operation
@@ -193,7 +198,9 @@ For ordinary authorized retrieval or publication, apply this gate before each op
   satisfy ordinary access. Reuse an authorized project result only within this same request,
   session, root, registry, operation and unchanged governance. After a release update reload
   the canonical skill and governing files and repeat the gate before continuing. Stop if an
-  installed command lacks these safeguards.
+  installed command lacks these safeguards. On `maintenance-paused` stay local until the
+  installation is available. On `governance-required` reload the active skill and all governance
+  files. Confirm authority again and obtain fresh evidence before retrying either case.
 
 For ordinary authorized retrieval:
 

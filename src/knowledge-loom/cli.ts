@@ -10,7 +10,7 @@ import { auditVault } from "./audit.js";
 import { validateContractData } from "./contract.js";
 import { buildContract, initializeVault } from "./initializer.js";
 import { expandHome } from "./pathing.js";
-import { associateProject, registerVault, resolveId, resolveApplicableVault, resolveVault } from "./registry.js";
+import { defaultRegistryPath, associateProject, registerVault, resolveId, resolveApplicableVault, resolveVault } from "./registry.js";
 import { errorMessage } from "./errors.js";
 import { isCurrentStatePolicy, isHistoryType, isWritePolicy } from "./types.js";
 import type { CliIo, Finding } from "./types.js";
@@ -32,7 +32,7 @@ commands:
 `;
 
 const COMMAND_HELP = {
-  govern: "usage: knowledge-loom govern root --operation access|sync --session NONCE [--registry PATH]\n",
+  govern: "usage: knowledge-loom govern root --operation access|sync --session NONCE [--registry PATH] [--resolution PATH | --enable-inbound --remote NAME --branch NAME [--apply]]\n",
   focus: "usage: knowledge-loom focus root [--subject SUBJECT] [--view NAME] [--registry PATH]\n",
   sync: "usage: knowledge-loom sync [selector] [--registry PATH] [--session NONCE --governed EVIDENCE] [--state-dir PATH] [--json] [--status] [--resolution PATH]\n",
   "with-vault-lock": "usage: knowledge-loom with-vault-lock [selector] [--registry PATH] -- executable [arguments ...]\n",
@@ -55,16 +55,10 @@ interface ParsedOptions extends Governance {
   command: Command | null;
   positional: string[];
   subject: string[];
-  registry?: string;
   json?: boolean;
   adopt?: boolean;
-  apply?: boolean;
   replace?: boolean;
   state_dir?: string;
-  resolution?: string;
-  enable_inbound?: boolean;
-  remote?: string;
-  branch?: string;
   status?: boolean;
   executable?: string[];
   vault_id?: string;
@@ -102,6 +96,7 @@ function parseArguments(arguments_: string[]): ParsedOptions {
   const options: ParsedOptions = { help: false, command, positional: [], subject: [] };
   const flags = new Set(command === "sync" ? ["--json", "--status"] : command === "access"
     ? ["--json", "--enable-inbound", "--apply", "--status"]
+    : command === "govern" ? ["--enable-inbound", "--apply"]
     : command === "audit"
     ? ["--json"]
     : command === "init"
@@ -114,7 +109,7 @@ function parseArguments(arguments_: string[]): ParsedOptions {
   const valueOptions = new Set(["--registry"]);
   if (command === "resolve") valueOptions.add("--id");
   if (command === "focus") for (const name of ["--view", "--subject"]) valueOptions.add(name);
-  if (command === "govern") for (const name of ["--session", "--operation"]) valueOptions.add(name);
+  if (command === "govern") for (const name of ["--session", "--operation", "--remote", "--branch", "--resolution"]) valueOptions.add(name);
   if (command === "access" || command === "sync") for (const name of ["--session", "--governed"]) valueOptions.add(name);
   if (command === "sync") for (const name of ["--state-dir", "--resolution"]) valueOptions.add(name);
   if (command === "access") for (const name of ["--state-dir", "--remote", "--branch"]) valueOptions.add(name);
@@ -181,6 +176,7 @@ export async function runCli(
       return 0;
     }
 
+    options.registry ??= defaultRegistryPath();
     if (options.command === "with-vault-lock") {
       if (options.positional.length > 1 || !options.executable?.length) throw new Error(COMMAND_HELP["with-vault-lock"].trim());
       const vault = resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry });
@@ -205,7 +201,7 @@ export async function runCli(
       if (options.positional.length > 1 || (options.status && options.resolution)) throw new Error(COMMAND_HELP.sync.trim());
       const vault = resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry });
       if (!options.status) requireGovernance(vault, "sync", options);
-      const result = await synchronizeVault(vault, { stateDir: options.state_dir, registryPath: options.registry, statusOnly: options.status === true, resolution: options.resolution, now });
+      const result = await synchronizeVault(vault, { governance: options, stateDir: options.state_dir, statusOnly: options.status === true, now });
       stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status} ${vault.root}\n`);
       return 0;
     }
@@ -219,8 +215,8 @@ export async function runCli(
       if (options.enable_inbound && (!vault || !options.remote || !options.branch)) throw new Error("enabling inbound requires a vault, --remote and --branch");
       if (vault && !options.status) requireGovernance(vault, "access", options);
       const result = options.enable_inbound && vault
-        ? await configureInbound(vault, options.remote!, options.branch!, options.apply === true)
-        : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true })
+        ? await configureInbound(vault, options.remote!, options.branch!, options.apply === true, options)
+        : vault ? await accessVault(vault, { governance: options, stateDir: options.state_dir, now, statusOnly: options.status === true })
           : { schema_version: 1, root: null, status: "not-applicable" };
       const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
       stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status}${qualifier}${result.root ? ` ${result.root}` : ""}\n`);

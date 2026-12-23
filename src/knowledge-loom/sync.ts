@@ -1,10 +1,11 @@
+import { requireGovernance, validateAuthority, type Governance } from "./governance.js";
 import { classifyFailure } from "./remote-failure.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { operationInProgress, upstreamProblem, validateAuthority } from "./access.js";
+import { operationInProgress, upstreamProblem } from "./access.js";
 import { auditVault } from "./audit.js";
 import { isUnknownRecord, loadVault } from "./contract.js";
 import { canonicalPath, isWithin, resolveVaultPath } from "./pathing.js";
@@ -18,15 +19,14 @@ function git(root: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 interface SyncOptions {
+  governance: Governance;
   stateDir?: string | undefined;
-  registryPath?: string | undefined;
-  resolution?: string | undefined;
   statusOnly?: boolean;
   now?: () => number;
 }
 
 /** Explicit post-commit entry point; it adds no authority for local writes or provider backup. */
-export async function synchronizeVault(vault: LoadedVault, options: SyncOptions = {}): Promise<UnknownRecord & { status: string }> {
+export async function synchronizeVault(vault: LoadedVault, options: SyncOptions): Promise<UnknownRecord & { status: string }> {
   validateAuthority(vault);
   const sync = isUnknownRecord(vault.contract.sync) ? vault.contract.sync : {};
   const inbound = isUnknownRecord(sync.inbound) ? sync.inbound : {};
@@ -57,6 +57,8 @@ export async function synchronizeVault(vault: LoadedVault, options: SyncOptions 
     return { ...state, status: state.status === "synchronized" && !current ? "pending" : String(state.status ?? "unverified"), synchronized: state.synchronized === true && current, validated: state.validated === true && state.validated_revision === head, head, state_file: file };
   }
   const locked = await withVaultLock(vault.root, async (trackWriter) => {
+    const verify = () => requireGovernance(loadVault(vault.root), "sync", options.governance);
+    verify();
     let state = read();
     const save = (fields: UnknownRecord) => {
       state = { ...state, schema_version: 1, root: vault.root, ...fields };
@@ -72,6 +74,7 @@ export async function synchronizeVault(vault: LoadedVault, options: SyncOptions 
       && JSON.stringify(loadVault(vault.root).contract) === JSON.stringify(vault.contract)
       && !operationInProgress(vault.root) && !git(vault.root, "status", "--porcelain", "--untracked-files=all");
     const run = async (root: string, args: string[]) => {
+      if (root === vault.root && (args[0] === "push" || args[0] === "fetch" || args.includes("merge"))) verify();
       let output = ""; let error = "";
       const code = await runLockedProcess(root, "git", args, trackWriter, {
         timeoutMs: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
@@ -84,12 +87,12 @@ export async function synchronizeVault(vault: LoadedVault, options: SyncOptions 
       if (result.code !== 0) throw new Error(`Git ${args[0]} failed; pending work retained`);
       return result.output.trim();
     };
-    if (options.resolution) {
+    if (options.governance.resolution) {
       const evidence = isUnknownRecord(state.evidence) ? state.evidence : {};
       if (state.status !== "needs-reconciliation" || evidence.ours !== head || typeof state.workspace !== "string" || !unchanged()) return save({ status: "pending", reason: "reconciliation is stale; rerun sync for current evidence" });
-      const stat = fs.lstatSync(options.resolution);
+      const stat = fs.lstatSync(options.governance.resolution);
       if (!stat.isFile() || stat.size > 262144) throw new Error("resolution must be a bounded JSON file");
-      const decision: unknown = JSON.parse(fs.readFileSync(options.resolution, "utf8"));
+      const decision: unknown = JSON.parse(fs.readFileSync(options.governance.resolution, "utf8"));
       if (!isUnknownRecord(decision) || decision.ours !== evidence.ours || decision.theirs !== evidence.theirs || typeof decision.rationale !== "string" || !decision.rationale.trim()) throw new Error("resolution requires exact ours/theirs revisions and evidence-based rationale");
       if (typeof decision.question === "string" && decision.question.trim()) return save({ status: "needs-reconciliation", question: decision.question, reason: decision.rationale });
       if (evidence.truncated === true) {
@@ -122,7 +125,7 @@ export async function synchronizeVault(vault: LoadedVault, options: SyncOptions 
       if (JSON.stringify(candidateVault.contract) !== JSON.stringify(vault.contract)) return save({ status: "pending", reason: "candidate changes governing contract; review authority separately" });
       const candidateTree = await mutate(workspace, "write-tree");
       const candidateStatus = git(workspace, "status", "--porcelain", "--untracked-files=all");
-      const findings = await auditVault(candidateVault, { registryPath: options.registryPath });
+      const findings = await auditVault(candidateVault, { registryPath: options.governance.registry });
       if (findings.some((item) => item.severity === "error")) return save({ status: "needs-reconciliation", validated: false, reason: "candidate audit failed", findings });
       if (await mutate(workspace, "write-tree") !== candidateTree || git(workspace, "diff", "--name-only") || git(workspace, "status", "--porcelain", "--untracked-files=all") !== candidateStatus || !unchanged()) return save({ status: "pending", reason: "checkout or candidate changed during audit" });
       await mutate(workspace, "-c", `core.hooksPath=${os.devNull}`, "commit", "-m", "Reconcile source-backed knowledge contributions");
@@ -153,7 +156,7 @@ export async function synchronizeVault(vault: LoadedVault, options: SyncOptions 
     if (problem) return save({ reason: problem });
     if (state.recovery_required === true) return save({ reason: "remote history requires explicit recovery" });
     if (operationInProgress(vault.root) || git(vault.root, "status", "--porcelain", "--untracked-files=all")) return save({ reason: "checkout has unfinished work; commit authorized changes separately before synchronization" });
-    const findings = await auditVault(loadVault(vault.root), { registryPath: options.registryPath });
+    const findings = await auditVault(loadVault(vault.root), { registryPath: options.governance.registry });
     if (findings.some((item) => item.severity === "error")) return save({ validated: false, reason: "audit failed", findings });
     save({ validated: true, validated_revision: head, findings: [] });
     if (git(vault.root, "rev-parse", "HEAD") !== head || git(vault.root, "status", "--porcelain", "--untracked-files=all") || operationInProgress(vault.root)) return save({ reason: "checkout changed during audit" });

@@ -36,7 +36,9 @@ policy, lifecycle, and failure behavior.
 4. Evaluate **Write authorization** after the primary task. Enter **Distill** only when the selected
    policy and current request authorize a vault change. When that branch will create or restructure
    an agent-consumed note or navigation pointer, apply the protocol's **Agent-readable
-   writing** gate. An optional user-authorized writing method grants no extra permissions.
+   writing** gate. When a trusted, applicable `writing-for-agents` skill is available within
+   existing authority, invoke it for structure and navigation, then complete the built-in gate.
+   Otherwise use the built-in gate alone. Authority, evidence and lifecycle stay with the protocol.
 5. After any write, run the deterministic audit:
 
    ```bash

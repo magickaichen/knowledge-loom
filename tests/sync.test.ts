@@ -27,7 +27,8 @@ function devices(t: TestContext) {
 async function invoke(cwd: string, state: string, extra: string[] = [], now = 1_800_000_000_000) {
   let stdout = ""; let stderr = "";
   const registry = extra.includes("--registry") ? extra[extra.indexOf("--registry") + 1] : undefined;
-  const authorization = extra.includes("--status") ? [] : governed(cwd, "sync", registry);
+  const resolution = extra.includes("--resolution") ? extra[extra.indexOf("--resolution") + 1] : undefined;
+  const authorization = extra.includes("--status") ? [] : governed(cwd, "sync", registry, "codex", resolution);
   const code = await runCli(["sync", ...authorization, "--state-dir", state, "--json", ...extra], { cwd, now: () => now, stdout: { write(v) { stdout += v; } }, stderr: { write(v) { stderr += v; } } });
   assert.equal(code, 0, stderr);
   return asRecord(JSON.parse(stdout));
@@ -313,7 +314,7 @@ test("interrupted candidate application keeps the surviving Git writer protected
   const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(script, `#!/bin/sh\nprintf ready > ${quote(marker)}\nwhile [ ! -f ${quote(release)} ]; do sleep 0.05; done\ncat\n`, { mode: 0o755 });
   git(b, "config", "filter.delayed.smudge", quote(script));
-  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, ...governed(b, "sync"), "--state-dir", state, "--resolution", resolution, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
+  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, ...governed(b, "sync", undefined, "codex", resolution), "--state-dir", state, "--resolution", resolution, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
   const exited = new Promise<void>((resolve) => owner.once("exit", () => resolve()));
   try {
     const deadline = Date.now() + 10_000;
@@ -357,4 +358,37 @@ test("bounded packets allow completion after explicit review of all larger sourc
   const result = await invoke(b, state, ["--resolution", resolution]);
   assert.equal(result.status, "synchronized");
   assert.equal(fs.readFileSync(path.join(b, "long.md"), "utf8"), longNote);
+});
+
+test("sync must revalidate registry and governance after waiting for the vault lock", async t => {
+  const { b, state, root, remote } = devices(t);
+  const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
+  const registry = path.join(root, "registry.yaml");
+  const before = git(remote, "rev-parse", "main");
+  commit(b, "note.md", "# Unpublished");
+  for (const file of [registry, path.join(b, "KNOWLEDGE_VAULT.md")]) {
+    let pending!: Promise<number>;
+    await withVaultLock(b, async () => {
+      pending = runCli(["sync", b, "--registry", registry, ...governed(b, "sync", registry), "--state-dir", state]);
+      fs.appendFileSync(file, "\n# Changed\n");
+    });
+    assert.equal(await pending, 2);
+    assert.equal(fs.existsSync(state), false);
+    assert.equal(git(remote, "rev-parse", "main"), before);
+  }
+});
+
+test("a publication review cannot authorize a resolution or follow a changed push URL", async t => {
+  const { b, root, state, remote } = devices(t);
+  const decision = path.join(root, "decision.json");
+  fs.writeFileSync(decision, "{}");
+  const publication = governed(b, "sync");
+  const reviewed = governed(b, "sync", undefined, "codex", decision);
+  const attempt = (...args: string[]) => runCli(["sync", b, "--state-dir", state, ...args]);
+  assert.equal(await attempt(...publication, "--resolution", decision), 2);
+  fs.writeFileSync(decision, '{"question":"changed"}');
+  assert.equal(await attempt(...reviewed, "--resolution", decision), 2);
+  git(b, "remote", "set-url", "--push", "origin", remote + ".other");
+  assert.equal(await attempt(...publication), 2);
+  assert.equal(fs.existsSync(state), false);
 });

@@ -100,3 +100,44 @@ test("the selected registry owns the combined focus audit", t => {
   assert.match(call("audit", selected).stdout, /content-check.example.passed/);
   assert.equal(fs.existsSync(marker), false);
 });
+
+test("reject aliased instruction roots before opening a focus view", t => {
+  const home = temporaryDirectory(t);
+  const root = copyFixture("shared-explicit", path.join(home, "shared"));
+  const file = path.join(root, "KNOWLEDGE_VAULT.md");
+  fs.symlinkSync("Actions/Now.md", path.join(root, "alias.md"));
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("[AGENTS.md]", "[AGENTS.md, alias.md]"));
+  const trace = path.join(home, "trace.cjs");
+  fs.writeFileSync(trace, `const fs = require("node:fs"), read = fs.readFileSync;
+    fs.readFileSync = function(file, ...args) {
+      if (fs.realpathSync(file).endsWith("/Now.md")) throw Error("VIEW READ");
+      return read.call(this, file, ...args);
+    };`);
+  for (const args of [["resolve", root], ["govern", root, "--session", "test", "--operation", "access"]]) {
+    const result = spawnSync(process.execPath, ["--require", trace, "skills/manage-current-focus/scripts/knowledge-loom.mjs", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /focus view.*instruction root/);
+    assert.doesNotMatch(result.stderr, /VIEW READ/);
+  }
+});
+
+test("environment registry applies to both routes and hooks unless explicitly overridden", t => {
+  const home = temporaryDirectory(t);
+  const right = copyFixture("single-proactive", path.join(home, "right"));
+  const wrong = copyFixture("shared-explicit", path.join(home, "wrong"));
+  const fallback = path.join(home, ".config/knowledge-vault/registry.yaml");
+  const custom = path.join(home, "custom");
+  for (const [file, id, root] of [[fallback, "shared-home", wrong], [custom, "acme-work", right]] as const) {
+    assert.equal(command(home, "register", id, root, "--registry", file, "--apply").status, 0);
+    assert.equal(command(home, "associate", id, home, "--registry", file, "--apply").status, 0);
+  }
+  const env = { ...process.env, HOME: home, KNOWLEDGE_VAULT_REGISTRY: custom };
+  for (const runtime of ["codex", "claude"]) for (const mode of ["route", "hook"]) {
+    for (const [args, expected] of [[[], right], [["--registry", fallback], wrong]] as const) {
+      const result = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, "dist/maintenance.cjs"), mode, "--runtime", runtime, ...args],
+        { cwd: home, env, input: '{"hook_event_name":"UserPromptSubmit"}', encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes(fs.realpathSync(expected)), result.stdout);
+    }
+  }
+});

@@ -35,7 +35,9 @@ async function invoke(args: string[], cwd: string, now = 1_800_000_000_000): Pro
   let stdout = "";
   let stderr = "";
   if (args[0] === "access" && !args.includes("--status") && fs.existsSync(path.join(cwd, "KNOWLEDGE_VAULT.md"))) {
-    const snapshot = await invoke(["govern", cwd, "--session", "codex/synthetic", "--operation", "access"], cwd, now);
+    const action = args.includes("--enable-inbound") ? ["--enable-inbound", "--remote", args[args.indexOf("--remote") + 1]!,
+      "--branch", args[args.indexOf("--branch") + 1]!, ...(args.includes("--apply") ? ["--apply"] : [])] : [];
+    const snapshot = await invoke(["govern", cwd, "--session", "codex/synthetic", "--operation", "access", ...action], cwd, now);
     if (snapshot.code !== 0) return snapshot;
     args = [...args, "--session", "codex/synthetic", "--governed", snapshot.stdout.trim()];
   }
@@ -537,4 +539,50 @@ test("audit does not refresh Git index timestamps", async (t) => {
   const result = await invoke(["audit", a, "--json"], a);
   assert.equal(result.code, 0, result.stderr || result.stdout);
   assert.ok(before.equals(fs.readFileSync(file)), "audit rewrote .git/index");
+});
+
+test("effective Git destinations, branch and configuration action are bound to review", async t => {
+  const { b, state, remote } = await enabledDevices(t);
+  const proof = governed(b);
+  const run = (...extra: string[]) => runCli(["access", b, ...proof, "--state-dir", state, ...extra], { stderr: { write(value) { assert.doesNotMatch(value, /private-token/); } } });
+  assert.equal(await run("--enable-inbound", "--remote", "origin", "--branch", "main", "--apply"), 2);
+  git(b, "remote", "set-url", "--push", "origin", "https://private-token@example.invalid/other");
+  assert.equal(await run(), 2);
+  git(b, "config", "--unset", "remote.origin.pushurl");
+  git(b, "remote", "set-url", "origin", remote + ".other");
+  assert.equal(await run(), 2);
+  git(b, "remote", "set-url", "origin", remote);
+  git(b, "switch", "-c", "elsewhere");
+  assert.equal(await run(), 2);
+  assert.equal(fs.existsSync(state), false);
+});
+
+test("waiting access revalidates the second instruction root before any transfer", async t => {
+  const { b, state } = await enabledDevices(t);
+  const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
+  let pending!: Promise<number>;
+  await withVaultLock(b, async () => {
+    pending = runCli(["access", b, ...governed(b), "--state-dir", state]);
+    fs.appendFileSync(path.join(b, "PRIVACY.md"), "Offline only.");
+  });
+  assert.equal(await pending, 2);
+  assert.equal(fs.existsSync(state), false);
+  assert.equal(git(b, "for-each-ref", "refs/knowledge-loom/observations"), "");
+});
+
+test("expired review under contention cannot fetch and a fresh retry succeeds", async t => {
+  const { b, state } = await enabledDevices(t);
+  const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
+  const clock = Date.now;
+  let pending!: Promise<number>;
+  try {
+    await withVaultLock(b, async () => {
+      pending = runCli(["access", b, ...governed(b), "--state-dir", state]);
+      Date.now = () => clock() + 300_001;
+    });
+    assert.equal(await pending, 2);
+  } finally { Date.now = clock; }
+  assert.equal(fs.existsSync(state), false);
+  assert.equal(git(b, "for-each-ref", "refs/knowledge-loom/observations"), "");
+  assert.equal(await runCli(["access", b, ...governed(b), "--state-dir", state]), 0);
 });

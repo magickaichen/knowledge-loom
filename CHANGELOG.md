@@ -2,6 +2,12 @@
 
 ## v0.10.2
 
+- Recheck governance under lock and pause when installation or advisory state is uncertain.
+  Selected-vault access and sync now exit 2 without matching evidence. [Migrate scripts](docs/runtime-maintenance.md#migrate-access-and-sync-scripts)
+  before retrying. Bind evidence to Git destinations, branch and requested action.
+- Honor the registry environment override in both clients and reject focus paths used as
+  instruction roots before reading their content.
+
 - Reject ambiguous bare selectors and mismatched registered identities. Use `resolve --id ID`
   for an ID or an absolute path for a directory.
 - Start both runtime routes locally. Ordinary access and sync now require fresh governance

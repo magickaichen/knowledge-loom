@@ -12,10 +12,10 @@ import type { LoadedVault, Registry, UnknownRecord } from "./types.js";
 
 export { ResolutionError } from "./errors.js";
 
-export function defaultRegistryPath() {
+export function defaultRegistryPath(home = os.homedir()) {
   return process.env.KNOWLEDGE_VAULT_REGISTRY
     ? path.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY))
-    : path.join(os.homedir(), ".config", "knowledge-vault", "registry.yaml");
+    : path.join(home, ".config", "knowledge-vault", "registry.yaml");
 }
 
 export function loadRegistry(registryPath: string | undefined = defaultRegistryPath()): Registry {

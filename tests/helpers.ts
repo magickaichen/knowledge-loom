@@ -39,13 +39,13 @@ export function asRecord(value: unknown, description = "value"): UnknownRecord {
   return value;
 }
 
-export function governed(root: string, operation = "access", registry?: string, runtime = "codex"): string[] {
+export function governed(root: string, operation = "access", registry?: string, runtime = "codex", resolution?: string): string[] {
   const session = runtime + "/synthetic";
-  const evidence = governanceEvidence(loadVault(root), operation, registry ? { session, registry } : { session });
+  const evidence = governanceEvidence(loadVault(root), operation, { session, ...(registry ? { registry } : {}), ...(resolution ? { resolution } : {}) });
   return ["--session", session, "--governed", evidence];
 }
 
-export function routed(home: string, root: string, runtime = "codex", operation = "access"): string[] {
+export function routed(home: string, root: string, runtime = "codex", operation = "access", resolution?: string): string[] {
   return ["--home", home, "--runtime", runtime, "--operation", operation,
-    ...governed(root, operation, path.join(home, ".config/knowledge-vault/registry.yaml"), runtime)];
+    ...governed(root, operation, path.join(home, ".config/knowledge-vault/registry.yaml"), runtime, resolution)];
 }

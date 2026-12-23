@@ -1,4 +1,4 @@
-import { validateAuthority } from "./access.js";
+import { validateAuthority } from "./governance.js";
 import fs from "node:fs";
 
 import { finding, isUnknownRecord } from "./contract.js";

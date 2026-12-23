@@ -88,6 +88,43 @@ canonical skill paths in fresh sessions. Verify local routing and the bundled `g
 against a synthetic vault before resuming. If an old command, hook or block remains, stop.
 Updating skills alone leaves external routing unchanged.
 
+## Migrate access and sync scripts
+
+On a selected vault, old plain `access` and `sync` calls that exited 0 now exit 2 without
+matching governance evidence. Keep `--status` for local observation. A route with no operation
+also stays local. Never turn a rejected mutation into a reported success by querying status.
+
+Resolve once and use absolute paths. After reviewing the contract, all instruction roots and
+the intended Git destinations, issue fresh evidence immediately before each authorized command.
+For example, in a POSIX shell with the active runner, selected root and registry already set,
+
+```sh
+session="codex/$(uuidgen)"
+reviewed() {
+  operation=$1
+  shift
+  evidence=$(node "$runner" govern "$root" --registry "$registry" --session "$session" \
+    --operation "$operation" "$@") || return
+  node "$runner" "$operation" "$root" --registry "$registry" --session "$session" \
+    --governed "$evidence" "$@" --json
+}
+reviewed access
+# After a separately authorized, audited commit
+reviewed sync
+# Only after reviewing the returned evidence and preparing a resolution
+reviewed sync --resolution "$decision"
+```
+
+Use these standalone commands only without managed routing. Managed callers use the route
+below instead. Recheck authority before each retry and regenerate the snapshot. Changes to
+branch, fetch URL, push URLs, configuration action or resolution invalidate earlier evidence.
+
+Managed operations hold the installation lock before acquiring the vault lock. Each wait is
+bounded. If release or advisory state cannot be confirmed, `maintenance-paused` preserves
+read-only access. Wait for the owner to finish or restore the installation outside vault work.
+On `governance-required`, reload the current skill and governing files even if another caller
+installed the update. Reconfirm policy and retry with fresh evidence.
+
 ## Strict read-only work
 
 For an audit, standalone probe or resolution, or an explicit read-only request, add
@@ -124,7 +161,7 @@ and routing instructions active. No vault contract migration is required.
 
 User instructions and startup context direct both runtimes to call the external command before
 retrieval. Claude's native `Read` tool observes local state through PreToolUse when its canonical
-file belongs to the vault selected by the hook's project cwd and the default home registry.
+file belongs to the vault selected by the hook's project cwd and the effective registry (explicit option, environment, then home default).
 Unrelated reads and symlinks outside
 that vault do nothing. The native `Skill` tool checks the four exact Knowledge Loom skill names,
 including standalone invocation without a selected vault. Both hooks stay read-only because

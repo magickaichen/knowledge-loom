@@ -123,7 +123,7 @@ test("external access works with an old skill and shares release/daily checks ac
   const access = (runtime: string, extra: string[] = []) => {
     const operation = extra.includes("--operation") ? extra[extra.indexOf("--operation") + 1] : "access";
     const args = operation === "read-only" ? ["--home", home, "--runtime", runtime, ...extra]
-      : [...routed(home, vault, runtime, operation), ...extra.filter(value => value !== "--operation" && value !== operation)];
+      : [...routed(home, vault, runtime, operation, extra.includes("--resolution") ? extra[extra.indexOf("--resolution") + 1] : undefined), ...extra.filter(value => value !== "--operation" && value !== operation)];
     return runRuntime("route", args, ports) as Promise<any>;
   };
   const first = await access("codex", ["--loaded-version", "0.6.0"]);
@@ -136,6 +136,17 @@ test("external access works with an old skill and shares release/daily checks ac
     assert.equal(JSON.parse(hook.hookSpecificOutput.additionalContext).vault.check, "read-only");
     assert.equal(hook.hookSpecificOutput.permissionDecision, undefined);
   }
+  const { maintain } = await import("../src/maintenance/maintenance.ts");
+  let queued!: Promise<unknown>;
+  const blocked = await withVaultLock(vault, async () => {
+    queued = access("claude");
+    const contender = await maintain({ command: "use", home, lockWaitMs: 0 }, ports);
+    assert.equal(contender.status, "busy");
+    fs.appendFileSync(path.join(vault, "PRIVACY.md"), "Offline only.");
+  });
+  assert.ok(blocked.acquired);
+  await assert.rejects(queued, /stale/);
+  git(vault, "restore", "PRIVACY.md");
   const cached = await access("claude"); assert.equal(cached.vault.check, "cached"); assert.equal(cached.release.status, "not-due"); assert.equal(lookups, 1);
   fs.writeFileSync(path.join(other, "remote.md"), "# Remote addition\n"); git(other, "add", "."); git(other, "commit", "-m", "Remote addition"); git(other, "push");
   now += 86_400_000;
@@ -372,4 +383,36 @@ test("missing Git on the runtime tool PATH reports the dependency rather than a 
   const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `import { withVaultLock } from './src/knowledge-loom/vault-lock.ts'; await withVaultLock(process.argv[1], async () => {});`, vault], { cwd: PACKAGE_ROOT, env: { ...process.env, PATH: "" }, encoding: "utf8" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Git executable unavailable.*PATH/);
+});
+
+test("a queued route rejects a concurrent installation and pauses on unresolved lock contention", async t => {
+  const { runRuntime } = await import("../src/maintenance/runtime.ts");
+  const { maintain } = await import("../src/maintenance/maintenance.ts");
+  const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
+  const home = fs.realpathSync(temporaryDirectory(t));
+  const cwd = copyFixture("single-proactive", path.join(home, "vault"));
+  cli(home, "setup", "--source", PACKAGE_ROOT, "--apply");
+  const args = routed(home, cwd);
+  let start!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const hold = new Promise<void>(resolve => { finish = resolve; });
+  const ports = { cwd, releases: {
+    async list() { start(); await hold; return [{ version: "0.10.3", published: true, prerelease: false, revision: "a".repeat(40) }]; },
+    async stage(_: unknown, target: string) { copyReleaseFixture(target, "0.10.3"); },
+  } };
+  const owner = maintain({ command: "use", home }, ports);
+  await started;
+  const waiting = runRuntime("route", args, ports);
+  finish();
+  assert.equal((await owner).status, "updated");
+  assert.equal((await waiting as any).vault.status, "governance-required");
+  const renewed = routed(home, cwd);
+  const held = await withVaultLock(path.join(home, ".local/share/knowledge-loom/lock.git"), async () => {
+    const result = await runRuntime("route", renewed, ports) as any;
+    assert.equal(result.release.status, "busy");
+    assert.equal(result.vault.status, "maintenance-paused");
+    assert.equal((await runRuntime("route", ["--home", home], ports) as any).release.status, "read-only");
+  });
+  assert.ok(held.acquired);
+  assert.equal((await runRuntime("route", routed(home, cwd), ports) as any).vault.status, "not-enabled");
 });

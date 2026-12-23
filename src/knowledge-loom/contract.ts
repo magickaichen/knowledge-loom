@@ -3,7 +3,7 @@ import path from "node:path";
 import YAML from "yaml";
 
 import { ContractError, errorMessage } from "./errors.js";
-import { canonicalPath, isVaultRelativePath, isWithin } from "./pathing.js";
+import { canonicalPath, isVaultRelativePath, isWithin, resolveVaultPath } from "./pathing.js";
 import { isCurrentStatePolicy, isHistoryType, isWritePolicy } from "./types.js";
 import type { Finding, FindingSeverity, LoadedVault, UnknownRecord } from "./types.js";
 
@@ -56,6 +56,13 @@ export function loadVault(root: string): LoadedVault {
     throw new ContractError(`${contractPath}: contract resolves outside the vault root`);
   }
   const [contract, body] = splitFrontmatter(fs.readFileSync(contractPath, "utf8"), { source: contractPath });
+  if (Array.isArray(contract.instruction_roots) && isUnknownRecord(contract.focus_views)) {
+    const roots = new Set(contract.instruction_roots.map(file => resolveVaultPath(rootPath, file)));
+    for (const view of Object.values(contract.focus_views)) {
+      const file = isUnknownRecord(view) && resolveVaultPath(rootPath, view.path);
+      if (file && roots.has(file)) throw new ContractError("a focus view cannot also be an instruction root");
+    }
+  }
   return { root: rootPath, contractPath, contract, body };
 }
 

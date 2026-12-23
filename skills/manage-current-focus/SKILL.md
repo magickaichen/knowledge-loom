@@ -16,8 +16,9 @@ Resolve this `SKILL.md` to its canonical path, following symlinks. Set `<skill-r
 directory containing that canonical file. Read `<skill-root>/references/protocol.md` completely.
 From the original project directory use this runner's `resolve` with the supplied selector.
 Pin the canonical root. Carry the same absolute `--registry PATH` through resolve, focus,
-govern, access, audit, sync and every route or retry. Read only the contract and all instruction
-roots first. If no view exists, report unconfigured and stop.
+govern, access, audit, sync and every route or retry. Stop on any resolution error. Read the contract first.
+Verify that no focus view resolves to an instruction root before opening any instruction body.
+On overlap stop. Otherwise read every instruction root. If no view exists, report unconfigured and stop.
 
 Before loading any view, navigation or linked note, confirm read permission for the subject
 and view. Ask for an explicit subject in a multi-subject vault even with one view. Ask for a
