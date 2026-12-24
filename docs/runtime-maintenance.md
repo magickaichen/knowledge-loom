@@ -79,28 +79,61 @@ reminder; the probe and route remain authoritative for vault selection.
 
 ## Upgrade from 0.10.1
 
-Stop both clients, old hooks and background jobs before upgrading. A 0.10.1 route can
-still fetch, fast-forward or push without review, even when its release check fails. Its
-`configured` status describes the old routing files. A failed update does not disable them.
-Standalone installations without a maintenance owner can replace each selected skill directly.
+Keep contract schema version 1. Identify the installation by its external executable,
+managed instructions and hooks as well as its skills. A 0.10.0 command can still own
+0.10.1 skills. It lacks `--operation read-only`, and even a Claude Read can trigger a
+fetch. Old routes can fast-forward or push without review even after rejecting an update.
 
-For a managed installation use a trusted 0.11.0 executable and the matching **old** source.
-Work outside any vault. Preview changes to both runtimes, then apply only the reviewed setup.
-Use the duplicate migration procedure above if needed.
+**Before upgrading**, stop both clients' sessions, jobs and hooks, including Claude
+PreToolUse for Read and Skill. Stop other installers. Back up the external command,
+maintenance state, current pointer, skill links and targets, both clients' configuration
+and instruction files. Preserve local edits and link destinations.
+
+**Standalone skills** without a maintenance owner can be upgraded individually. Replace
+each installed skill through its original manager, verify its canonical directory and
+bundled runner, then reload it in a fresh session. Test on a synthetic vault before
+resuming. Never replace individual skills in a shared installation.
+
+**Shared installation** owners run setup once for both clients outside any vault. Set
+`new_executable` to the trusted 0.11.0 command and `old_source` to the source matching
+the installed skills. Use the same absolute Node executable as the hooks. Compare
+`node -p process.execPath` with their commands. If the path changed, keep callers
+stopped until you retire the old Loom commands and verify the replacements. Preserve
+unrelated hooks and settings.
+
+Preview first. Apply only the reviewed configuration, following the duplicate migration
+procedure above if needed.
 
 ```sh
 owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
 node "$new_executable" setup --source "$old_source"
-node "$new_executable" setup --source "$old_source" --apply
+```
+
+```sh
+node "$new_executable" setup --source "$old_source" --apply || exit 1
 cmp "$new_executable" "$owner" || exit 1
 node "$owner" runtime-status
 ```
 
-Setup replaces the executable and routing blocks but preserves the adopted skills. Check
-for `configured`. Only with separate permission to update, run `node "$owner" use` and
-repeat `node "$owner" runtime-status`. Require installed version 0.11.0 and verify both
-clients' canonical skill paths. In fresh sessions try the default project route and a
-governed operation on a synthetic vault before resuming work. Keep jobs paused until then.
+**Before switching skills**, require `configured` and check the files directly.
+
+- In `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`, verify one managed block each,
+  with local first access and `--governed` for the matching runtime and owner.
+- Check `~/.codex/hooks.json` and `~/.claude/settings.json`. Require exactly one
+  working Loom command per enabled event, with no stale copies. Check SessionStart
+  and UserPromptSubmit in each client and Claude PreToolUse for `Read|Skill`.
+  Verify the Node path, owner, home and runtime in each command.
+
+On interruption, a missing or duplicate command, or `routing-incomplete`, keep both
+clients stopped. Resolve stale entries, repeat preview and complete setup, then repeat
+these checks before running `use`. Setup alone preserves the adopted skills.
+
+With separate update permission, run `node "$owner" use` once for the shared installation.
+Repeat the executable comparison, `runtime-status` and file checks. Verify version 0.11.0,
+the intended revision and both clients' canonical paths to the same four skills. Neither
+`configured`, `updated` nor exit 0 proves a complete migration. In fresh sessions with
+only a synthetic vault, verify local first access, refusal of ungoverned sync and an
+authorized operation in each client before resuming jobs.
 
 The old updater rejects the new package before activation. A missing legacy
 `references/contract-schema.md` during staging is expected for this transition. Do not
@@ -120,11 +153,27 @@ local reads until the new setup and verification succeed again.
 On a selected vault, old plain `access` and `sync` calls that exited 0 now exit 2 without
 matching governance evidence. This includes `--json`. A governance refusal writes a
 diagnostic to stderr and leaves stdout empty. Check the exit status before decoding JSON.
-Stop scheduled jobs on failure and report the diagnostic. Keep `--status` for local observation. A route with no operation
-also stays local. Never turn a rejected mutation into a reported success by querying status.
+Stop scheduled jobs on failure and report the diagnostic. For these skill commands,
+exit 0 with `--json` returns one JSON object. Inspect `status` before proceeding.
 
-Resolve once and use absolute paths. After reviewing the contract, all instruction roots and
-the intended Git destinations, issue fresh evidence immediately before each authorized command.
+| Command | Result and retry |
+| --- | --- |
+| `access --status` or `sync --status` | Local only. Exit 0 can report `unverified`. Correct input errors (exit 2) and repeat the same query. |
+| Authorized `access` | Check for `current`, `integrated` or a deferred check. Respect backoff and renew evidence before retrying. |
+| Authorized `sync` | Check for `synchronized`. Preserve pending work, inspect failures and review any resolution before issuing fresh evidence. |
+
+Managed routes return separate release and vault states. Missing authority for a requested
+mutation exits 1. A paused route can exit 0. Never substitute a status query for a failed action.
+
+If a directory and ID conflict, choose one explicitly. With an absolute `registry`, use
+`node "$runner" resolve --id "$id" --registry "$registry"` or pass an absolute directory
+instead of `--id "$id"`. Use the returned canonical root throughout. After reviewing the
+contract and instruction roots, confirm subject and view permissions before reading content.
+For example, with both choices supplied by the user, run
+`node "$runner" focus "$root" --registry "$registry" --subject "$subject" --view "$view"`.
+Stop on a mismatch or missing choice. Do not infer a subject from a unique view.
+
+Review the intended Git destinations and issue fresh evidence immediately before each authorized command.
 Set `runner`, `root` and `registry` in a POSIX shell. Leave `state_dir` unset for the default,
 or set it to the same absolute directory outside the checkout and Git directory for the entire
 operation. Pass action flags to `reviewed`. Only `vault_command` adds the state directory, including
@@ -183,7 +232,7 @@ runner exits with an error before calling a declared checker. Keep the checkout 
 The route reads cached advisories without taking maintenance locks or recovering interrupted
 updates. Assess them in memory, pause affected work and leave any pending assessment unresolved.
 Read-only routes reject `--advisory-assessment` even when the file matches the current evidence.
-Keep setup, status recovery, refresh and sync outside this operation. A normal access route may
+Keep setup, status recovery, refresh and sync outside this operation. An authorized access route may
 fetch, install or fast-forward even when no note edits were requested.
 
 Existing shared installations need **both** updated skills and the external command. Outside
