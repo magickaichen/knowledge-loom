@@ -477,3 +477,61 @@ global.fetch=async url=>{
   assert.equal(JSON.parse(call(entry, "status").stdout).installedVersion, "9.0.0");
   assert.equal(fs.readFileSync(path.join(home, "requests"), "utf8").trim().split("\n").length, 5);
 });
+
+test("Claude ignores unrelated tools before checking project overrides and denies relevant aliases", async t => {
+  const { setup, home } = fixture(t);
+  setup("--supervised", "--auto-maintain");
+  const plain = path.join(home, "plain");
+  const vault = copyFixture("single-proactive", path.join(home, "vault"));
+  for (const cwd of [plain, vault]) {
+    fs.mkdirSync(path.join(cwd, ".codex"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".codex/config.toml"), "# unrelated project config\n");
+  }
+  const ordinary = path.join(plain, "ordinary.txt");
+  fs.writeFileSync(ordinary, "sample");
+  fs.symlinkSync(ordinary, path.join(vault, "out"));
+  fs.symlinkSync(path.join(vault, "INDEX.md"), path.join(plain, "in"));
+  const invoke = (cwd: string, tool_name: string, tool_input: Record<string, string>) =>
+    runRuntime("hook", ["--home", home, "--runtime", "claude"], {
+      cwd: home, hookInput: { hook_event_name: "PreToolUse", cwd, tool_name, tool_input },
+    });
+  assert.deepEqual(await invoke(plain, "Read", { file_path: ordinary }), {});
+  assert.deepEqual(await invoke(vault, "Read", { file_path: "out" }), {});
+  for (const skill of ["unrelated-skill", "use-knowledge-vault-extra"]) assert.deepEqual(await invoke(plain, "Skill", { skill }), {});
+  for (const skill of SKILLS) assert.match(JSON.stringify(await invoke(plain, "Skill", { skill })), /"permissionDecision":"deny"/);
+  for (const file_path of ["INDEX.md", path.join(plain, "in")]) {
+    assert.match(JSON.stringify(await invoke(vault, "Read", { file_path })), /"permissionDecision":"deny"/);
+  }
+});
+
+test("simultaneous successful exits recognize only a verified peer switch", async t => {
+  const { setup, home, root, entry, current, call, env } = fixture(t);
+  setup("--supervised", "--auto-maintain");
+  const previous = current();
+  const receipt = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).bindingsHash;
+  const stub = publish(home, true);
+  const sessions = [1, 2].map(() => {
+    const child = spawn(process.execPath, [entry, "session", "--", process.execPath, "-e", "console.log('ready');process.stdin.resume()"], {
+      cwd: home, env: { ...env, NODE_OPTIONS: "--require=" + stub },
+    });
+    let errors = "";
+    child.stderr.on("data", data => { errors += data; });
+    t.after(() => { child.stdin.end(); });
+    return { child, ready: once(child.stdout, "data"), done: once(child, "close"), errors: () => errors };
+  });
+  await Promise.all(sessions.map(session => session.ready));
+  for (const session of sessions) session.child.stdin.end();
+  for (const session of sessions) {
+    assert.equal((await session.done)[0], 0);
+    assert.equal(session.errors(), "");
+  }
+  assert.notEqual(current(), previous);
+  const replay = (bundle: string) => call("-r", stub, path.join(bundle, "managed/maintenance.cjs"), "use", "--after-session", receipt);
+  assert.equal(JSON.parse(replay(previous).stdout).status, "already-updated");
+  assert.match(replay(PACKAGE_ROOT).stderr, /without a matching completed update/);
+  const settings = path.join(home, ".claude/settings.json");
+  const config = JSON.parse(fs.readFileSync(settings, "utf8"));
+  fs.writeFileSync(settings, JSON.stringify({ ...config, enabledPlugins: { "knowledge-loom@test": true } }));
+  assert.match(replay(previous).stderr, /plugin ownership/);
+  assert.equal(fs.readFileSync(path.join(home, "requests"), "utf8").trim().split("\n").length, 5);
+});

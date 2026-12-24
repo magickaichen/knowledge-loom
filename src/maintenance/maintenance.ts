@@ -29,6 +29,7 @@ interface Pending { tree: string; runnerHash: string; advisories: Advisory[]; bu
 interface State {
   tree?: string;
   bindingsHash?: string;
+  completedExit?: { from: string; to: string };
   supervised?: boolean;
   prepared?: Pending;
   runnerHash?: string;
@@ -94,6 +95,7 @@ export function sealBindings(root: string, supervised: boolean): void {
   verifyLinks(root, state.links, state);
   if (fs.realpathSync(path.join(root, "current")) !== state.bundle || fs.readFileSync(path.join(root, "maintenance.cjs"), "utf8") !== launcher) throw new Error("owner changed before activation");
   state.bindingsHash = digest(path.join(root, "runtimes.json"));
+  delete state.completedExit;
   state.supervised = supervised;
   save(file, state);
 }
@@ -245,7 +247,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   if (options.afterSession !== undefined) {
     if (!state.supervised || state.pending || state.adopting || !state.bindingsHash ||
         options.afterSession !== state.bindingsHash || digest(binding) !== state.bindingsHash ||
-        options.bootstrapRunner !== path.join(state.bundle, RUNNER) || options.pin !== undefined ||
+        options.pin !== undefined ||
         JSON.parse(fs.readFileSync(binding, "utf8")).automatic !== true) {
       throw new Error("session authorization changed; retry from a new session");
     }
@@ -267,6 +269,15 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   };
   if (!options.setup && fs.existsSync(path.join(root, "configuring"))) throw new Error("incomplete setup; resume from verified release");
   if (options.command === "use" && ports.executable && fs.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner differs; complete setup");
+  if (options.afterSession !== undefined && options.bootstrapRunner !== path.join(state.bundle, RUNNER)) {
+    const completed = state.completedExit;
+    if (!completed || completed.to !== state.bundle || options.bootstrapRunner !== path.join(completed.from, RUNNER) ||
+        !state.installedRevision || state.attempt !== undefined || state.recovery || state.prepared || state.checkRequested) {
+      throw new Error("session generation changed without a matching completed update; inspect status");
+    }
+    verifyOwner(state, false);
+    return { ...result("already-updated", state.installedVersion), activation: "unverified", installedRevision: state.installedRevision };
+  }
   let recovered = false;
   if (state.adopting && options.command === "use") throw new Error("complete adoption with bootstrap or setup");
   if (state.adopting) {
@@ -390,6 +401,8 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       verifyTree(root, candidate);
       switchBundle(root, candidate.bundle);
       verifyOwner(candidate, false);
+      if (options.afterSession !== undefined) state.completedExit = { from: state.bundle, to: candidate.bundle };
+      else delete state.completedExit;
       Object.assign(state, candidate);
       delete state.pending;
       delete state.recovery;

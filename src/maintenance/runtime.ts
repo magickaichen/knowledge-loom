@@ -373,7 +373,6 @@ async function toolHook(input: Record<string, unknown>, options: RuntimeOptions,
   if (tool !== "Read" && tool !== "Skill") return {};
   const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
   try {
-    checkScope(options.home, cwd);
     if (tool === "Skill") {
       if (!SKILLS.some((name) => name === toolInput.skill)) return {};
     } else {

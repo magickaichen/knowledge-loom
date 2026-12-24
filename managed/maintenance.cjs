@@ -9026,6 +9026,7 @@ function sealBindings(root2, supervised) {
   verifyLinks(root2, state.links, state);
   if (import_node_fs10.default.realpathSync(import_node_path8.default.join(root2, "current")) !== state.bundle || import_node_fs10.default.readFileSync(import_node_path8.default.join(root2, "maintenance.cjs"), "utf8") !== launcher) throw new Error("owner changed before activation");
   state.bindingsHash = digest(import_node_path8.default.join(root2, "runtimes.json"));
+  delete state.completedExit;
   state.supervised = supervised;
   save(file, state);
 }
@@ -9176,7 +9177,7 @@ async function maintainLocked(options, ports, trackWriter) {
   if (state.schema !== 1) throw new Error("unsupported installation schema");
   const binding2 = import_node_path8.default.join(root2, "runtimes.json");
   if (options.afterSession !== void 0) {
-    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash || options.afterSession !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.bootstrapRunner !== import_node_path8.default.join(state.bundle, RUNNER) || options.pin !== void 0 || JSON.parse(import_node_fs10.default.readFileSync(binding2, "utf8")).automatic !== true) {
+    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash || options.afterSession !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.pin !== void 0 || JSON.parse(import_node_fs10.default.readFileSync(binding2, "utf8")).automatic !== true) {
       throw new Error("session authorization changed; retry from a new session");
     }
   }
@@ -9195,6 +9196,14 @@ async function maintainLocked(options, ports, trackWriter) {
   };
   if (!options.setup && import_node_fs10.default.existsSync(import_node_path8.default.join(root2, "configuring"))) throw new Error("incomplete setup; resume from verified release");
   if (options.command === "use" && ports.executable && import_node_fs10.default.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner differs; complete setup");
+  if (options.afterSession !== void 0 && options.bootstrapRunner !== import_node_path8.default.join(state.bundle, RUNNER)) {
+    const completed = state.completedExit;
+    if (!completed || completed.to !== state.bundle || options.bootstrapRunner !== import_node_path8.default.join(completed.from, RUNNER) || !state.installedRevision || state.attempt !== void 0 || state.recovery || state.prepared || state.checkRequested) {
+      throw new Error("session generation changed without a matching completed update; inspect status");
+    }
+    verifyOwner(state, false);
+    return { ...result("already-updated", state.installedVersion), activation: "unverified", installedRevision: state.installedRevision };
+  }
   let recovered = false;
   if (state.adopting && options.command === "use") throw new Error("complete adoption with bootstrap or setup");
   if (state.adopting) {
@@ -9318,6 +9327,8 @@ async function maintainLocked(options, ports, trackWriter) {
       verifyTree(root2, candidate);
       switchBundle(root2, candidate.bundle);
       verifyOwner(candidate, false);
+      if (options.afterSession !== void 0) state.completedExit = { from: state.bundle, to: candidate.bundle };
+      else delete state.completedExit;
       Object.assign(state, candidate);
       delete state.pending;
       delete state.recovery;
@@ -10717,7 +10728,6 @@ async function toolHook(input, options, ports) {
   if (tool !== "Read" && tool !== "Skill") return {};
   const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
   try {
-    checkScope(options.home, cwd);
     if (tool === "Skill") {
       if (!SKILLS.some((name) => name === toolInput.skill)) return {};
     } else {
