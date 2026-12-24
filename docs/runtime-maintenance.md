@@ -1,11 +1,53 @@
 # Codex and Claude Code maintenance routing
 
+## Upgrade from 0.12.0
+
+Use a verified **0.12.1 release checkout** and its own runner even if the installed
+route refuses to start. Keep a private backup of the entire shared installation,
+skill links, user instructions, hook settings and matching trust records, including
+ownership and modes. Use the original Node executable and Python 3.11+ with tomllib.
+Run from the checkout root outside any project with local overrides.
+
+```sh
+node managed/maintenance.cjs setup --source "$PWD" --migrate
+```
+
+Inspect the proposed files locally. Compare `hookReview.decisions` with the original
+commands, events and matchers in the backup and the host's current hook listing.
+A 0.12.0 checksum cannot reconstruct earlier decisions. Stop if a command inherited
+another command's approval or disablement, or if a decision is missing or unclear.
+Resolve that conflict through the host. Never copy an approval by index. Loom never
+grants host trust. Check overlapping hook order explicitly, including wildcard groups.
+Only literal, disjoint tool matchers may move across the managed Read/Skill group
+without another review. Keep sensitive preview output private.
+
+Use the preview's `hookReview.hash` for the approved installation. For manual maintenance
+use a quiet window or add `--wait-idle` to wait without granting future maintenance. To authorize future native patch checks and wait for idle automatically,
+include `--native-maintain` in **both** commands. This choice excludes supervision.
+
+```sh
+node managed/maintenance.cjs setup --source "$PWD" --migrate --review REVIEW_HASH --apply
+node "$HOME/.local/share/knowledge-loom/maintenance.cjs" runtime-status
+```
+
+Resume an interrupted setup with the same verified source and options. Preserve any
+existing recovery marker. If its intent differs, stop and reconcile the earlier operation.
+Confirm 0.12.1, then verify four skills, both route modes and actual hook decisions in
+each new client. Run `node --import tsx scripts/offline-runtime-smoke.ts` in a development
+checkout with both CLIs installed for a separate two-start synthetic check.
+
+For rollback, suspend maintenance, wait for readers and save the changed installation
+separately. Restore the complete matched backup in one offline window. Reconcile any
+new permission decisions with the owner before restoring settings. Keep the old bundle,
+state, receipt, launcher, links and instructions together. Verify versions and routes
+again. Restoring 0.12.0 can restore its original drift failure.
+
 ## Managed installation
 
 Stop all affected clients and maintenance jobs. Back up the installation, skill links,
 runtime settings, user instructions and hook trust state. Keep project settings intact.
 Choose a trusted release checkout and run from its root in a neutral environment.
-Use Node.js 20+, Git, Python 3 and a local macOS or Linux filesystem with atomic exchange.
+Use Node.js 20+, Git, Python 3.11+ and a local macOS or Linux filesystem with atomic exchange.
 
 ```sh
 node managed/maintenance.cjs setup --source "$PWD"
@@ -35,7 +77,7 @@ during migration. A customized block or hook stops the operation.
 `configured` reports a local configuration check. Verify the actual client, trust prompts,
 project overrides, effective hooks, skill discovery and route in fresh sessions. A trusted
 hook on one client says nothing about the other. Check the approved command paths and
-keep disabled choices. Changed Codex configuration requires another preview and setup.
+keep disabled choices. Changed hook decisions require another preview and setup.
 If any effective binding is unknown, leave supervised activation off. Once you can
 guarantee the [supervised launch contract](release-maintenance.md#authorize-a-maintenance-window),
 repeat preview and apply with `--supervised` and start every client through the launcher.
@@ -218,8 +260,11 @@ contract and all instruction roots before retrying. On `integrated`, reread gove
 Run the route at every actual access, including later accesses in a continuing session. The shared
 coordinator performs at most one due release observation per elapsed seven days and a vault check
 per elapsed 24 hours. Failed observations retain their own bounded backoff. Ordinary conversation,
-SessionStart, UserPromptSubmit, and unrelated hook events make no Knowledge Loom maintenance network
-calls. Runtime telemetry, model requests, and plugin-manager traffic are separate from maintenance.
+UserPromptSubmit and unrelated events make no Knowledge Loom maintenance network calls.
+SessionStart can launch a separate job only with native maintenance authorization.
+A session started with `session --read-only` propagates `KNOWLEDGE_LOOM_READ_ONLY=1`
+to its descendants. Preserve this variable through the client and hook environment.
+Those hooks skip release checks and recovery even with native maintenance enabled. Runtime telemetry, model requests, and plugin-manager traffic are separate from maintenance.
 
 For `sync.mode: git-remote-push`, after an authorized audited focused commit, call the route with
 `--operation sync`. A rejected push reaches immediate reconciliation despite today's access cache.

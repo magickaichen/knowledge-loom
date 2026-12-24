@@ -1,12 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
+import { bindingSnapshot } from "./bindings.js";
 import { beginConfiguration, permission } from "./configuration.js";
 import type { TrackWriter } from "./exchange.js";
 import { digest, launcher, probe } from "./owner.js";
 import { governanceEvidence, requireGovernance, validateAuthority, type Governance } from "../knowledge-loom/governance.js";
 import fs from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { SKILLS, fingerprint, validateBundle } from "./bundle.js";
 import { inspectRelease, sealBindings, withInstallation, type MaintenancePorts, type MaintenanceResult } from "./maintenance.js";
 import { defaultRegistryPath, resolveApplicableSelection, resolveApplicableVault, resolveId, resolveVault } from "../knowledge-loom/registry.js";
@@ -126,10 +128,6 @@ export function checkProject(home: string, cwd: string): void {
   }
 }
 
-function codexTrust(home: string): string {
-  return createHash("sha256").update(readText(path.join(home, ".codex/config.toml"))).digest("hex");
-}
-
 function pluginOwners(home: string, selected: string[]) {
   const value = selected.includes("claude") ? record(path.join(home, ".claude/settings.json")).enabledPlugins : undefined;
   if (value !== undefined && !isUnknownRecord(value)) throw new Error("unknown Claude plugin ownership");
@@ -149,9 +147,10 @@ export function checkRouting(home: string): void {
   const plugins = pluginOwners(home, clients(home));
   if (plugins.claude.length || plugins.codex.length) throw new Error("plugin ownership changed; review setup");
   const permissions = receipt.permissions;
-  if (clients(home).includes("codex") && receipt.codexTrust !== codexTrust(home)) throw new Error("Codex trust changed; review setup");
+  const changes = configuration(options);
+  if (bindingSnapshot(home, changes).hash !== receipt.hookBindings) throw new Error("hook order or trust changed; review setup");
   if (!isUnknownRecord(permissions)) throw new Error("missing managed permissions");
-  for (const change of configuration(options)) {
+  for (const change of changes) {
     if (permissions[change.path] !== permission(change.path)) throw new Error(`permissions changed: ${change.path}`);
     if (change.before !== change.after || !fs.lstatSync(change.path).isFile()) throw new Error(`routing changed; migration required for ${change.path}`);
   }
@@ -194,7 +193,7 @@ function configuration(options: RuntimeOptions): { path: string; before: string;
     const originalConfig = readText(configPath);
     const config = record(configPath);
     if (originalConfig !== readText(configPath)) throw new Error("configuration changed during preview");
-    if (config.disableAllHooks === true || (runtime === "codex" && /(?:^|[.{,])\s*["']?(?:codex_)?hooks["']?\s*=\s*false\b/m.test(readText(path.join(options.home, ".codex/config.toml"))))) throw new Error(`hooks disabled for ${runtime}; preserve user settings`);
+    if (config.disableAllHooks === true) throw new Error(`hooks disabled for ${runtime}; preserve user settings`);
     const command = `${quote(process.execPath)} ${quote(entry(options.home))} hook --home ${quote(options.home)} --runtime ${runtime}`;
     const hooks = config.hooks ??= {};
     if (!isUnknownRecord(hooks)) throw new Error(`invalid hooks: ${configPath}`);
@@ -206,7 +205,8 @@ function configuration(options: RuntimeOptions): { path: string; before: string;
     for (const event of events) {
       const previous = hooks[event] ?? [];
       if (!Array.isArray(previous)) throw new Error(`invalid ${event} hooks: ${configPath}`);
-      const retained = previous.filter((group: unknown) => {
+      let position = -1;
+      const retained = previous.filter((group: unknown, index: number) => {
         if (!isUnknownRecord(group) || !Array.isArray(group.hooks)) return true;
         const owned = group.hooks.filter((hook: unknown) => isUnknownRecord(hook) && typeof hook.command === "string" && hook.command.includes("knowledge-loom/maintenance.cjs"));
         if (!owned.length) return true;
@@ -216,12 +216,15 @@ function configuration(options: RuntimeOptions): { path: string; before: string;
             Object.keys(hook).some(key => !["command", "type", "timeout"].includes(key)) ||
             Object.keys(group).some(key => !["hooks", "matcher"].includes(key)) ||
             group.matcher !== (event === "PreToolUse" ? "Read|Skill" : undefined) || hook.timeout !== (event === "PreToolUse" ? 120 : 10)) throw new Error(`custom hook conflict: ${configPath}`);
+        if (position >= 0 && (!options.migrate || runtime === "codex")) throw new Error("duplicate managed hook");
+        if (position < 0) position = index;
         return false;
       });
-      hooks[event] = [...retained, { ...(event === "PreToolUse" ? { matcher: "Read|Skill" } : {}), hooks: [{ type: "command", command, timeout: event === "PreToolUse" ? 120 : 10 }] }];
+      retained.splice(position < 0 ? retained.length : position, 0, { ...(event === "PreToolUse" ? { matcher: "Read|Skill" } : {}), hooks: [{ type: "command", command, timeout: event === "PreToolUse" ? 120 : 10 }] });
+      hooks[event] = retained;
     }
     if (runtime === "claude" && options.migrate && isUnknownRecord(config.enabledPlugins)) for (const key of Object.keys(config.enabledPlugins)) if (key.split("@")[0] === "knowledge-loom") config.enabledPlugins[key] = false;
-    return [{ path: instructionPath, before, after }, { path: configPath, before: originalConfig, after: JSON.stringify(config, null, 2) + "\n" }];
+    return [{ path: instructionPath, before, after }, { path: configPath, before: originalConfig, after: isDeepStrictEqual(config, JSON.parse(originalConfig || "{}")) ? originalConfig : JSON.stringify(config, null, 2) + "\n" }];
   });
 }
 async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceResult>, trackWriter?: TrackWriter) {
@@ -232,9 +235,17 @@ async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceR
   if (preview.plugins.codex.length) throw new Error("Codex plugin ownership: disable Knowledge Loom through its plugin manager, then rerun preview; native cache migration is unsupported");
   if ((preview.duplicates.length || preview.plugins.claude.length) && !options.migrate) throw new Error("duplicate ownership requires the previewed --migrate option");
   const changes = configuration(options);
+  const snapshot = bindingSnapshot(options.home, changes);
+  if (preview.hookReview.hash !== snapshot.hash || (options.review !== undefined && options.review !== snapshot.hash)) throw new Error("hook review expired; repeat preview");
   const previous = path.join(root(options.home), "runtimes.json");
+  const registration = fs.existsSync(previous) ? record(previous) : {};
+  if (registration.codexTrust !== undefined && options.review !== preview.hookReview.hash) throw new Error("legacy trust requires --review with preview hookReview.hash");
   if (fs.existsSync(previous) && !fs.existsSync(path.join(root(options.home), "configuring"))) {
-    const permissions = record(previous).permissions;
+    const receipt = registration;
+    if (digest(previous) !== record(path.join(root(options.home), "state.json")).bindingsHash) throw new Error("runtime ownership changed");
+    if (receipt.hookBindings && snapshot.hash !== receipt.hookBindings && options.review !== snapshot.hash) throw new Error("hook decisions changed; confirm --review with preview hookReview.hash");
+    if (snapshot.hash !== receipt.hookBindings && !options.migrate) throw new Error("hook decisions changed; preview --migrate");
+    const permissions = receipt.permissions;
     if (!isUnknownRecord(permissions)) throw new Error("runtime registration missing permissions");
     for (const change of changes) {
       if (fs.existsSync(change.path) && permissions[change.path] !== permission(change.path)) throw new Error("permissions changed; preserve " + change.path);
@@ -256,10 +267,15 @@ async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceR
     if (!fs.lstatSync(target, { throwIfNoEntry: false })) fs.cpSync(path.join(source, "skills", name), target, { recursive: true });
   }
   const selected = clients(options.home, options.selected);
-  const apply = beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic);
+  const begin = () => beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic, !!options.native, snapshot.hash);
+  // A sealed installation already has a fail-closed receipt and exclusive
+  // admission. Reject incompatible runners before creating a recovery marker.
+  const existing = fs.existsSync(previous) && !fs.existsSync(path.join(root(options.home), "configuring"));
+  const started = existing ? undefined : begin();
   if (!check || !trackWriter) throw new Error("setup requires installation ownership");
   const adoption = await check();
   if (!["bootstrapped", "ready", "recovered"].includes(adoption.status)) throw new Error(`installation ${adoption.status}; setup has not configured routing`);
+  const apply = started ?? begin();
   for (const runtime of selected) for (const name of SKILLS) {
     const target = path.join(options.home, `.${runtime}/skills`, name);
     if (runtime === "codex" && !fs.lstatSync(target, { throwIfNoEntry: false })) continue; // Codex discovers .agents/skills directly.
@@ -274,7 +290,13 @@ async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceR
     fs.symlinkSync(path.join(shared, name), target);
   }
   const finish = await apply(trackWriter);
-  atomicWriteText(path.join(root(options.home), "runtimes.json"), JSON.stringify({ clients: selected, node: process.execPath, automatic: !!options.automatic, codexTrust: codexTrust(options.home), permissions: Object.fromEntries(changes.map(change => [change.path, permission(change.path)])) }));
+  if (bindingSnapshot(options.home, changes).hash !== snapshot.hash) throw new Error("hook decisions changed during setup");
+  atomicWriteText(previous, JSON.stringify({
+    clients: selected, node: process.execPath, automatic: !!options.automatic, native: !!options.native,
+    ...(options.native ? { grant: registration.native === true && typeof registration.grant === "string" ? registration.grant : randomUUID() } : {}),
+    hookBindings: snapshot.hash,
+    permissions: Object.fromEntries(changes.map(change => [change.path, permission(change.path)])),
+  }));
   if (readText(entry(options.home)) !== launcher) throw new Error("external owner changed");
   probe(current, options.home);
   sealBindings(root(options.home), !!options.supervised);
@@ -344,7 +366,7 @@ async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly =
   }
 }
 
-export interface RuntimeOptions extends Governance { automatic?: boolean; supervised?: boolean; selected?: string; id?: string; home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; advisoryAssessment?: string; }
+export interface RuntimeOptions extends Governance { waitIdle?: boolean; review?: string; native?: boolean; automatic?: boolean; supervised?: boolean; selected?: string; id?: string; home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; advisoryAssessment?: string; }
 export function previewSetup(options: RuntimeOptions) {
   const { home } = options;
   const installations = [".agents/skills", ".codex/skills", ".claude/skills"].flatMap((directory) => SKILLS.flatMap((name) => {
@@ -353,18 +375,24 @@ export function previewSetup(options: RuntimeOptions) {
   }));
   const duplicates = installations.filter((installation) => !installation.path.startsWith(path.join(home, ".agents/skills") + path.sep) && installation.canonical !== installations.find((candidate) => candidate.path === path.join(home, ".agents/skills", path.basename(installation.path)))?.canonical);
   const plugins = pluginOwners(home, clients(home, options.selected));
+  const changes = configuration(options);
   return {
     installations, duplicates, plugins,
+    hookReview: bindingSnapshot(home, changes),
     status: "preview", owner: "shared-skills", automaticMaintenance: !!options.automatic,
-    supervised: !!options.supervised,
+    nativeMaintenance: !!options.native, supervised: !!options.supervised,
     runtimes: Object.fromEntries(clients(home, options.selected).map(runtime => [runtime, { version: "unknown", reload: "unknown", loadedVersion: "unknown", hookActivation: "unverified", instructionRoute: "user-level" }])),
-    changes: configuration(options).map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after })),
+    changes: changes.map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after })),
   };
 }
 export interface RuntimePorts extends MaintenancePorts { cwd?: string; hookInput?: unknown; }
 function checkScope(home: string, cwd: string) {
   checkProject(home, cwd);
-  if (fs.existsSync(path.join(root(home), "runtimes.json"))) checkRouting(home);
+  const receipt = path.join(root(home), "runtimes.json");
+  if (fs.existsSync(receipt)) {
+    if (digest(receipt) !== record(path.join(root(home), "state.json")).bindingsHash) throw new Error("runtime ownership changed");
+    checkRouting(home);
+  }
 }
 async function toolHook(input: Record<string, unknown>, options: RuntimeOptions, ports: RuntimePorts) {
   if (options.runtime !== "claude" || !isUnknownRecord(input.tool_input)) return {};
@@ -395,6 +423,8 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     const flag = args[index]!;
     if (seen.has(flag)) throw new Error("duplicate option: " + flag);
     seen.add(flag);
+    if (flag === "--wait-idle" && command === "setup") { options.waitIdle = true; continue; }
+    if (flag === "--native-maintain" && command === "setup") { options.native = true; continue; }
     if (flag === "--auto-maintain" && command === "setup") { options.automatic = true; continue; }
     if (flag === "--supervised" && command === "setup") { options.supervised = true; continue; }
     if (flag === "--apply") { options.apply = true; continue; }
@@ -402,6 +432,7 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     const value = args[++index];
     if (!value || value.startsWith("--")) throw new Error(`missing value: ${flag}`);
     if (flag === "--home") options.home = fs.realpathSync(value);
+    else if (flag === "--review" && command === "setup") options.review = value;
     else if (flag === "--source") options.source = path.resolve(value);
     else if (flag === "--runtime") { if (value !== "codex" && value !== "claude") throw new Error("runtime must be codex or claude"); options.runtime = value; }
     else if (flag === "--mode") { if (value !== "project" && value !== "skill") throw new Error("mode must be project or skill"); options.mode = value; }
@@ -422,6 +453,8 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     else if (flag === "--loaded-version") options.loadedVersion = value;
     else throw new Error(`unknown option: ${flag}`);
   }
+  if (process.env.KNOWLEDGE_LOOM_READ_ONLY === "1" && (options.operation !== "read-only" || command === "setup" && options.apply))
+    throw new Error("read-only session");
   options.home = fs.realpathSync(options.home);
   assertHomeDirectories(options.home);
   if (seen.has("--operation") && options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
@@ -434,9 +467,11 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     }
     const configured = installed.status === "read-only";
     const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record(path.join(root(options.home), "runtimes.json")).automatic === true;
-    return { status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
+    const nativeMaintenance = configured && record(path.join(root(options.home), "runtimes.json")).native === true;
+    return { nativeMaintenance, status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
   }
   if (command === "setup") {
+    if (options.native && options.supervised) throw new Error("choose one maintenance mode");
     if (options.automatic && !options.supervised) throw new Error("--auto-maintain requires --supervised");
     if (seen.has("--runtime")) options.selected = options.runtime;
     if (!options.apply) return setup(options);
@@ -446,7 +481,7 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     if (!options.source) throw new Error("setup requires source");
     const source = options.source;
     const locked = await withVaultLock(lock, () => withInstallation({
-      command: "bootstrap", home: options.home, source, targets: [path.join(options.home, ".agents/skills")], bootstrapRunner: process.argv[1]!, setup: true,
+      command: "bootstrap", home: options.home, source, targets: [path.join(options.home, ".agents/skills")], bootstrapRunner: process.argv[1]!, setup: true, migrate: options.migrate, nativeSetup: !!options.native || !!options.waitIdle,
     }, {}, (check, trackWriter) => setup(options, check, trackWriter)));
     if (!locked.acquired) throw new Error("setup busy; retry after the other installer finishes");
     return locked.value;
@@ -464,6 +499,16 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     checkScope(options.home, cwd);
     const notice = applicabilityNotice(cwd, registryPath(options));
     if (input.hook_event_name === "UserPromptSubmit") return notice ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } } : {};
+    const registration = path.join(root(options.home), "runtimes.json");
+    if (process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && fs.existsSync(registration) && record(registration).native === true) {
+      const installed = inspectRelease(options.home, undefined, Date.now());
+      if ("skillRoot" in installed && installed.skillRoot && (installed.freshness !== "cached" || installed.preparedVersion)) {
+        const job = spawn(process.execPath, [path.resolve(installed.skillRoot, "../managed/maintenance.cjs"),
+          "use", "--home", options.home, "--after-start", digest(registration)], { cwd, detached: true, stdio: "ignore" });
+        job.on("error", () => console.error("Native maintenance deferred until next start"));
+        job.unref();
+      }
+    }
     const routing = instructions(options.home, options.runtime);
     return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice ? `${routing}\n${notice}` : routing } };
   }

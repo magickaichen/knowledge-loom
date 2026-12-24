@@ -1,4 +1,4 @@
-import { admitWriter } from "./admission.js";
+import { admitWriter, nativeIdle } from "./admission.js";
 import { digest, launcher, probe, RUNNER } from "./owner.js";
 import { isStableVersion, compareVersions } from "./version.js";
 import { exchangeInstallation, type TrackWriter } from "./exchange.js";
@@ -16,11 +16,15 @@ export interface MaintenanceOptions {
   source?: string;
   bootstrapRunner?: string;
   setup?: boolean;
+  migrate?: boolean;
   supervised?: boolean;
   targets?: string[];
   loadedVersion?: string;
   pin?: string;
   afterSession?: string;
+  afterStart?: string;
+  resumeStart?: boolean;
+  nativeSetup?: boolean;
   lockWaitMs?: number;
 }
 interface InstallationLink { originalLink?: string; target: string; backup: string; route: "copy" | "symlink" | "skills-cli"; }
@@ -38,6 +42,7 @@ interface State {
   advisories?: Advisory[];
   adopting?: boolean;
   pending?: Pending;
+  nativePending?: string;
   recovery?: Recovery;
   schema: 1;
   installedRevision?: string;
@@ -54,6 +59,7 @@ export interface MaintenanceResult {
   activation?: "unverified";
   preparedVersion?: string;
   instruction?: string;
+  waitingForIdle?: boolean;
   status: string;
   installedVersion: string;
   loadedVersion: string;
@@ -62,6 +68,11 @@ export interface MaintenanceResult {
   lastCheck?: number;
   recovery?: Recovery;
 }
+const previousLauncher = "e55c98b091b9be29fb226b80c6d5bb95fc702df92004818c9e614bed67e1e775";
+function sameSkills(a: State | Pending, b: State | Pending) {
+  return SKILLS.every(name => a.fingerprints[name] === b.fingerprints[name]);
+}
+
 function skillHashes(bundle: string) {
   return Object.fromEntries(SKILLS.map(name => [name, fingerprint(path.join(bundle, "skills", name))]));
 }
@@ -98,6 +109,23 @@ export function sealBindings(root: string, supervised: boolean): void {
   delete state.completedExit;
   state.supervised = supervised;
   save(file, state);
+}
+
+// The legacy tree digest does not include directory modes. Compare directly
+// against the live generation, including the bundle and skill roots.
+function preserveDirectories(previous: string, candidate: string): void {
+  const visit = (before: string, after: string) => {
+    const original = fs.lstatSync(before);
+    const next = fs.lstatSync(after);
+    if (!next.isDirectory() || original.uid !== next.uid || original.gid !== next.gid ||
+        (original.mode & 0o7777) !== (next.mode & 0o7777)) throw new Error("directory permissions changed: " + before);
+    for (const entry of fs.readdirSync(before, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const target = path.join(after, entry.name);
+      if (fs.existsSync(target)) visit(path.join(before, entry.name), target);
+    }
+  };
+  visit(previous, candidate);
 }
 
 function verifyTree(root: string, active: State | Pending): void {
@@ -197,6 +225,7 @@ export async function withInstallation<T>(
   const lock = path.join(root, "lock.git");
   if (!fs.existsSync(path.join(lock, "HEAD")) && spawnSync("git", ["init", "--bare", lock], { timeout: 10_000 }).status !== 0) throw new Error("cannot initialize installation lock");
   const acquired = await withVaultLock(lock, async trackWriter => {
+    if (options.nativeSetup && !nativeIdle()) throw new Error("native clients busy or unknown");
     const exclusive = options.command === "bootstrap";
     const fd = exclusive ? admitWriter(root) : undefined;
     if (exclusive && fd === undefined) throw new Error("active session; stop clients before setup");
@@ -244,6 +273,16 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
   if (state.schema !== 1) throw new Error("unsupported installation schema");
   const binding = path.join(root, "runtimes.json");
+  const native = options.afterStart !== undefined;
+  if (options.resumeStart && (!native || !state.pending || state.nativePending !== options.afterStart)) throw new Error("no matching interrupted activation");
+  function verifyNative() {
+    if (!native) return;
+    if (state.supervised || !state.bindingsHash || options.afterStart !== state.bindingsHash ||
+        digest(binding) !== state.bindingsHash || options.pin !== undefined ||
+        JSON.parse(fs.readFileSync(binding, "utf8")).native !== true ||
+        options.bootstrapRunner !== path.join(options.resumeStart ? fs.realpathSync(path.join(root, "current")) : state.bundle, RUNNER)) throw new Error("native authorization or generation changed");
+  }
+  verifyNative();
   if (options.afterSession !== undefined) {
     if (!state.supervised || state.pending || state.adopting || !state.bindingsHash ||
         options.afterSession !== state.bindingsHash || digest(binding) !== state.bindingsHash ||
@@ -286,26 +325,45 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     recovered = true;
   }
   if (state.pending) {
-    const current = fs.realpathSync(path.join(root, "current"));
-    if (current === state.pending.bundle) {
-      verifyOwner(state.pending);
-      if (!state.pending.installedRevision) {
-        delete state.installedRevision;
-        delete state.lastCheck;
+    const fd = options.command === "bootstrap" ? undefined : admitWriter(root);
+    if (options.command !== "bootstrap" && fd === undefined) return result("busy", state.installedVersion);
+    try {
+      if (native && !state.nativePending) throw new Error("unrecognized interrupted activation");
+      if (state.nativePending) {
+        if (state.nativePending !== state.bindingsHash || digest(binding) !== state.nativePending ||
+            JSON.parse(fs.readFileSync(binding, "utf8")).native !== true || !sameSkills(state, state.pending))
+          throw new Error("interrupted native authorization changed");
+        verifyTree(root, state);
+        verifyTree(root, state.pending);
+        preserveDirectories(state.bundle, state.pending.bundle);
+        for (const generation of [state, state.pending]) {
+          if (probe(generation.bundle, options.home) !== generation.runnerHash) throw new Error("interrupted runner changed");
+        }
+        verifyNative();
       }
-      Object.assign(state, state.pending);
-      delete state.recovery;
-      delete state.checkRequested;
-    } else if (current !== state.bundle) throw new Error("unrecognized current bundle; recovery requires inspection");
-    else if (state.runnerHash) {
-      verifyOwner(state);
-      verifyTree(root, state.pending);
-      state.prepared = state.pending;
-    }
-    delete state.pending;
-    delete state.attempt;
-    save(stateFile, state);
-    recovered = true;
+      const current = fs.realpathSync(path.join(root, "current"));
+      if (current === state.pending.bundle) {
+        verifyOwner(state.pending);
+        if (!state.pending.installedRevision) {
+          delete state.installedRevision;
+          delete state.lastCheck;
+        }
+        Object.assign(state, state.pending);
+        delete state.recovery;
+        delete state.checkRequested;
+      } else if (current !== state.bundle) throw new Error("unrecognized current bundle; recovery requires inspection");
+      else if (state.runnerHash) {
+        verifyOwner(state);
+        verifyTree(root, state.pending);
+        state.prepared = state.pending;
+      }
+      delete state.pending;
+      delete state.nativePending;
+      delete state.attempt;
+      save(stateFile, state);
+      recovered = true;
+      if (options.resumeStart) return result("recovered", state.installedVersion);
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
   }
   if (state.attempt !== undefined) {
     state.recovery = { attempts: 1, retryAt: (ports.now ?? Date.now)() + 60_000, error: "interrupted release check or staging; previous bundle retained" };
@@ -313,11 +371,14 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     save(stateFile, state);
     recovered = true;
   }
+  const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" &&
+    state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" &&
+    options.source && validateBundle(options.source) === "0.12.1";
   if (options.command === "bootstrap" && state.runnerHash) {
-    if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash) throw new Error("run setup from the installed release");
+    if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root, state);
     verifyLinks(root, state.links, state);
-    if (fs.realpathSync(pointerPath) !== state.bundle || fs.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("installation changed before setup");
+    if (fs.realpathSync(pointerPath) !== state.bundle || (fs.readFileSync(entryPoint, "utf8") !== launcher && !(legacyPatch && digest(entryPoint) === previousLauncher))) throw new Error("installation changed before setup");
   }
   if (options.command === "bootstrap" && options.targets?.length) {
     const added: InstallationLink[] = [];
@@ -336,24 +397,41 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       save(stateFile, state);
     }
   }
-  if (options.setup && options.source && !state.runnerHash) {
+  if (options.setup && options.source && (!state.runnerHash || legacyPatch)) {
     if (state.pin && state.pin !== validateBundle(options.source)) throw new Error("existing release pin prevents migration");
     if (fs.realpathSync(pointerPath) !== state.bundle) throw new Error("unexpected current bundle");
     verifyLinks(root, state.links, state);
     const staged = path.join(root, "bundles", randomUUID());
+    fs.mkdirSync(staged);
+    const created = fs.lstatSync(staged);
     copyBundle(options.source, staged);
     if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(path.join(staged, RUNNER))) throw new Error("setup runner differs from source");
     const runnerHash = probe(staged);
+    const candidate = { tree: fingerprint(staged), runnerHash, advisories: [...(state.advisories ?? []), ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
+    if (legacyPatch && !sameSkills(candidate, state)) throw new Error("legacy recovery requires identical skills");
+    preserveDirectories(state.bundle, staged);
+    if (options.nativeSetup && !nativeIdle()) {
+      // This fresh UUID has never been recorded or linked. No historical
+      // bundle, interrupted intent or prepared release belongs to this retry.
+      const observed = fs.lstatSync(staged);
+      if (observed.dev !== created.dev || observed.ino !== created.ino || fingerprint(staged) !== candidate.tree ||
+          fs.realpathSync(pointerPath) !== state.bundle) throw new Error("staging changed; preserve for inspection");
+      fs.rmSync(staged, { recursive: true });
+      throw new Error("native clients busy or unknown");
+    }
+    delete state.prepared;
+    delete state.recovery;
     const prepared = path.join(root, randomUUID());
     if (fs.readFileSync(entryPoint, "utf8") !== launcher) {
-      const legacy = "cdb4710b526c45736ba58756e65a6792a4d5adde1e9c3732b050290860b1c981";
+      const legacy = legacyPatch ? previousLauncher : "cdb4710b526c45736ba58756e65a6792a4d5adde1e9c3732b050290860b1c981";
       if (digest(entryPoint) !== legacy) throw new Error("unknown maintenance owner; preserve it and inspect before migration");
       fs.writeFileSync(prepared, launcher, { mode: 0o600 });
       await exchangeInstallation(root, entryPoint, prepared, trackWriter);
       if (digest(prepared) !== legacy) throw new Error("entry changed during migration; preserved at " + prepared);
     }
-    state.pending = { tree: fingerprint(staged), runnerHash, advisories: [...(state.advisories ?? []), ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
+    state.pending = candidate;
     save(stateFile, state);
+    preserveDirectories(state.bundle, staged);
     switchBundle(root, staged);
     verifyOwner(state.pending, false);
     Object.assign(state, state.pending);
@@ -367,7 +445,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     return {
       ...result(status, installed.installedVersion),
       activation: "unverified",
-      ...(state.prepared ? { preparedVersion: state.prepared.installedVersion, instruction: "Close supervised sessions and retry use. If supervision is unknown, preview setup --supervised first." } : {}),
+      ...(state.prepared ? { preparedVersion: state.prepared.installedVersion, waitingForIdle: native && status === "prepared", instruction: native ? "Waiting for native clients and readers to become idle." : "Close supervised sessions and retry use. If supervision is unknown, preview setup --supervised first." } : {}),
       installations: state.links,
       advisories: applicableAdvisories(installed, options.loadedVersion),
       ...(installed.installedRevision ? { installedRevision: installed.installedRevision } : {}),
@@ -387,24 +465,45 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   function activate(candidate: Pending): MaintenanceResult {
     verifyTree(root, candidate);
-    if (!state.supervised) return report("prepared");
+    if (!state.supervised && !native) return report("prepared");
+    if (native) {
+      verifyNative();
+      if (!sameSkills(candidate, state) ||
+          candidate.installedVersion.split(".").slice(0, 2).join(".") !== state.installedVersion.split(".").slice(0, 2).join(".")) {
+        return { ...report("prepared"), waitingForIdle: false, instruction: "Discovery files or release series changed. Explicit migration required." };
+      }
+      if (!nativeIdle()) return report("prepared");
+    }
     const fd = admitWriter(root);
     if (fd === undefined) return report("prepared");
     try {
       verifyOwner(state);
       verifyTree(root, candidate);
       if (probe(candidate.bundle, state.bindingsHash ? options.home : undefined) !== candidate.runnerHash) throw new Error("candidate changed");
+      preserveDirectories(state.bundle, candidate.bundle);
       state.pending = candidate;
+      if (native) state.nativePending = options.afterStart!;
       delete state.prepared;
       save(stateFile, state);
       verifyOwner(state);
       verifyTree(root, candidate);
+      verifyNative();
+      if (native && !nativeIdle()) {
+        state.prepared = candidate;
+        delete state.pending;
+        delete state.nativePending;
+        save(stateFile, state);
+        return report("prepared");
+      }
+      preserveDirectories(state.bundle, candidate.bundle);
+      verifyNative();
       switchBundle(root, candidate.bundle);
       verifyOwner(candidate, false);
       if (options.afterSession !== undefined) state.completedExit = { from: state.bundle, to: candidate.bundle };
       else delete state.completedExit;
       Object.assign(state, candidate);
       delete state.pending;
+      delete state.nativePending;
       delete state.recovery;
       delete state.checkRequested;
       save(stateFile, state);

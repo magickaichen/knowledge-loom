@@ -11,8 +11,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = __dirname;
 const command = process.argv[2];
-const readOnly = process.argv[3] === "--read-only";
-const client = readOnly ? 5 : 4;
+const client = process.argv[3] === "--read-only" ? 5 : 4;
+const readOnly = client === 5 || process.env.KNOWLEDGE_LOOM_READ_ONLY === "1";
 const { spawnSync } = require("node:child_process");
 let fd;
 if (command === "session" || command === "route" || command === "hook" || command === "runtime-status" || command === "status") {
@@ -27,17 +27,36 @@ const state = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"))
 const bundle = fs.realpathSync(path.join(root, "current"));
 const active = state.pending?.bundle === bundle ? state.pending : state;
 const file = path.join(bundle, "managed/maintenance.cjs");
+const resume = state.pending && state.nativePending && command === "hook" && !readOnly &&
+  !process.argv.includes("--operation") && state.nativePending === state.bindingsHash;
 if (path.dirname(bundle) !== path.join(root, "bundles") || fs.realpathSync(file) !== file ||
     !fs.lstatSync(file).isFile() || (fs.lstatSync(file).mode & 0o022) ||
-    (state.pending && command !== "use" && command !== "setup") || state.adopting || fs.existsSync(path.join(root, "configuring")) || active.bundle !== bundle ||
+    (state.pending && !resume && command !== "use" && command !== "setup") || state.adopting || fs.existsSync(path.join(root, "configuring")) || active.bundle !== bundle ||
     require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== active.runnerHash)
   throw new Error("Installation incomplete or changed. Resume setup from a verified release.");
-if (command === "session") {
+if (resume) {
+  const input = fs.readFileSync(0, "utf8");
+  const event = JSON.parse(input);
+  const home = path.resolve(root, "../../..");
+  const args = process.argv.slice(3);
+  const runtime = args[args.indexOf("--runtime") + 1];
+  const registration = JSON.parse(fs.readFileSync(path.join(root,"runtimes.json"),"utf8"));
+  if (event.hook_event_name !== "SessionStart" || !registration.native || !registration.clients.includes(runtime) ||
+      (args.includes("--home") && args[args.indexOf("--home")+1] !== home))
+    throw new Error("Pending installation requires authorized startup");
+  fs.closeSync(fd);
+  const recovered = spawnSync(process.execPath, [file,"use","--home",home,"--resume-start",state.nativePending],
+    {cwd:event.cwd || process.cwd(),encoding:"utf8",timeout:8000});
+  if (recovered.status !== 0) throw new Error("Startup recovery deferred: " + recovered.stderr);
+  const retry = spawnSync(process.execPath, [__filename, ...process.argv.slice(2)], {input,encoding:"utf8",timeout:8000});
+  if (retry.status !== 0) throw new Error("Retry startup: " + retry.stderr);
+  process.stdout.write(retry.stdout);
+} else if (command === "session") {
   const home = path.resolve(root, "../../..");
   if (fs.realpathSync(require("node:os").homedir()) !== home) throw new Error("Session HOME differs from installation");
   const check = spawnSync(process.execPath, [file, "runtime-status", "--home", home], {encoding:"utf8",timeout:10000});
   if (check.status || !check.stdout || JSON.parse(check.stdout).status !== "configured") throw new Error("Session paused. Check runtime-status and resume setup.");
-  const result = spawnSync(process.argv[client], process.argv.slice(client + 1), {stdio:["inherit","inherit","inherit",fd]});
+  const result = spawnSync(process.argv[client], process.argv.slice(client + 1), {stdio:["inherit","inherit","inherit",fd],env:readOnly ? {...process.env,KNOWLEDGE_LOOM_READ_ONLY:"1"} : process.env});
   fs.closeSync(fd);
   process.exitCode = result.status ?? 1;
   if (result.status === 0 && !readOnly && state.supervised && state.bindingsHash && JSON.parse(check.stdout).automaticMaintenance === true) {

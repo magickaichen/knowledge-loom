@@ -28,19 +28,19 @@ function fixture(t: TestContext) {
   return { home, root, entry, current, env, call, setup };
 }
 
-function publish(home: string, next: boolean, defect?: "missing" | "mode") {
+function publish(home: string, next: boolean, defect?: "missing" | "mode" | "patch") {
   const revision = "d".repeat(40);
   const files: Record<string, Buffer> = {};
   const tree = [];
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-  const version = next ? "9.0.0" : pkg.version;
+  const version = defect === "patch" ? "0.12.2" : next ? "9.0.0" : pkg.version;
   for (const file of ["package.json", ...["skills", "managed"].flatMap(dir =>
     fs.readdirSync(path.join(PACKAGE_ROOT, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
     const source = path.join(PACKAGE_ROOT, file);
     if (!fs.statSync(source).isFile() || (defect === "missing" && file.endsWith("/synchronization.md"))) continue;
     let bytes = fs.readFileSync(source);
     if (next && file === "package.json") bytes = Buffer.from(JSON.stringify({ ...pkg, version }));
-    if (next && file.endsWith("SKILL.md")) bytes = Buffer.from(bytes + "\nSynthetic next generation");
+    if (next && defect !== "patch" && file.endsWith("SKILL.md")) bytes = Buffer.from(bytes + "\nSynthetic next generation");
     if (next && file.endsWith(".cjs")) bytes = Buffer.from(bytes.toString().replace("Start locally with", "New routing. Start locally with"));
     files[`knowledge-loom-${revision}/${file}`] = bytes;
     tree.push({ path: file, type: "blob", mode: defect !== "mode" && file.endsWith(".mjs") ? "100755" : "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") });
@@ -263,7 +263,9 @@ test("explicit migration reconciles a recorded Node path and its duplicate hook"
   config.hooks.SessionStart.push(config.hooks.SessionStart[0]);
   fs.writeFileSync(settings, JSON.stringify(config));
   fs.unlinkSync(previous);
-  setup("--migrate");
+  const review = spawnSync(process.execPath, [runner, "setup", "--source", PACKAGE_ROOT, "--migrate"], { cwd: home, env, encoding: "utf8" });
+  assert.equal(review.status, 0, review.stderr);
+  setup("--migrate", "--review", JSON.parse(review.stdout).hookReview.hash);
   const updated = JSON.parse(fs.readFileSync(settings, "utf8"));
   assert.equal(updated.hooks.SessionStart.length, 1);
   assert.ok(updated.hooks.SessionStart[0].hooks[0].command.includes(process.execPath));
@@ -534,4 +536,291 @@ test("simultaneous successful exits recognize only a verified peer switch", asyn
   fs.writeFileSync(settings, JSON.stringify({ ...config, enabledPlugins: { "knowledge-loom@test": true } }));
   assert.match(replay(previous).stderr, /plugin ownership/);
   assert.equal(fs.readFileSync(path.join(home, "requests"), "utf8").trim().split("\n").length, 5);
+});
+
+test("published 0.12.0 drift recovers through the new installer without moving command decisions", t => {
+  const { home, entry, call, current } = fixture(t);
+  const base = "37a5907d8807524397f365e1f4173d54c8b28cf1";
+  if (spawnSync("git", ["cat-file", "-e", base]).status !== 0) return t.skip("requires v0.12.0 history");
+  const source = path.join(home, "release");
+  fs.mkdirSync(source);
+  const archive = spawnSync("git", ["archive", base], { maxBuffer: 16000000 });
+  assert.equal(spawnSync("tar", ["-xf", "-"], { cwd: source, input: archive.stdout }).status, 0);
+  const old = path.join(source, "managed/maintenance.cjs");
+  assert.equal(call(old, "setup", "--source", source, "--apply").status, 0);
+  const original = current();
+  const toml = path.join(home, ".codex/config.toml");
+  const codex = path.join(home, ".codex/hooks.json");
+  const claude = path.join(home, ".claude/settings.json");
+  const group = (command: string, matcher?: string) => ({ matcher, hooks: [{ type: "command", command }] });
+  const routes = (success: boolean) => {
+    for (const runtime of ["codex", "claude"]) for (const mode of ["skill", "project"]) {
+      const result = call(entry, "route", "--runtime", runtime, "--mode", mode, "--operation", "read-only");
+      assert.equal(result.status, success ? 0 : 1, result.stderr);
+    }
+  };
+  fs.writeFileSync(toml, "# unrelated preference\n");
+  routes(false);
+  fs.writeFileSync(toml, "");
+  const settings = JSON.parse(fs.readFileSync(claude, "utf8"));
+  const initial = JSON.stringify(settings, null, 2) + "\n";
+  for (const event of ["SessionStart", "PreToolUse", "UserPromptSubmit"]) {
+    settings.hooks[event].push(group("true"));
+    fs.writeFileSync(claude, JSON.stringify(settings, null, 2) + "\n");
+    routes(false);
+    settings.hooks[event].pop();
+    fs.writeFileSync(claude, initial);
+  }
+  const config = JSON.parse(fs.readFileSync(codex, "utf8"));
+  config.hooks.SessionStart.push(group("true"));
+  fs.writeFileSync(codex, JSON.stringify(config));
+  const decision = '[hooks.state."' + codex + ':session_start:1:0"]\nenabled=false\n';
+  fs.writeFileSync(toml, decision);
+  settings.hooks.PreToolUse.push(group("true", "Bash"), group("true", "*"));
+  fs.writeFileSync(claude, JSON.stringify(settings));
+  const before = [codex, claude, toml].map(file => fs.readFileSync(file, "utf8"));
+  const args = ["setup", "--source", PACKAGE_ROOT, "--migrate"];
+  const review = JSON.parse(call(runner, ...args).stdout).hookReview;
+  assert.equal(review.decisions[0].command, "true");
+  assert.equal(call(runner, ...args, "--apply").status, 1);
+  assert.equal(current(), original);
+  const folder = path.join(original, "skills/use-knowledge-vault/references");
+  const mode = fs.statSync(folder).mode & 0o777;
+  fs.chmodSync(folder, 0o700);
+  const refused = call(runner, ...args, "--apply", "--review", review.hash);
+  assert.match(refused.stderr, /directory permissions/);
+  assert.equal(current(), original);
+  assert.ok(!fs.existsSync(path.join(path.dirname(entry), "configuring")));
+  fs.chmodSync(folder, mode);
+  const applied = call(runner, ...args, "--apply", "--review", review.hash);
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.notEqual(current(), original);
+  assert.deepEqual([codex, claude, toml].map(file => fs.readFileSync(file, "utf8")), before);
+  fs.writeFileSync(toml, 'model="sample"\n' + decision + '[hooks.state."other:session_start:1:0"]\nenabled=true\n');
+  const groups = settings.hooks.PreToolUse;
+  groups.splice(1, 0, groups.shift());
+  fs.writeFileSync(claude, JSON.stringify({ ...settings, language: "english" }, null, 2));
+  routes(true);
+  groups.push(groups.splice(1, 1)[0]);
+  fs.writeFileSync(claude, JSON.stringify(settings));
+  routes(false);
+  fs.writeFileSync(claude, before[1]!);
+  config.hooks.SessionStart.reverse();
+  fs.writeFileSync(codex, JSON.stringify(config));
+  routes(false);
+  fs.writeFileSync(codex, before[0]!);
+  fs.writeFileSync(toml, decision.replace("false", "true"));
+  routes(false);
+  fs.writeFileSync(toml, "# no decision\n");
+  routes(false);
+  fs.writeFileSync(toml, decision + '[hooks.state."' + codex + ':session_start:0:0"]\ntrusted_hash="synthetic"\n');
+  routes(false);
+  fs.writeFileSync(toml, decision);
+  routes(true);
+});
+
+test("native startup stages while busy, retries without a second event and respects revocation", async t => {
+  const { home, current, entry, env, root, call } = fixture(t);
+  const stub = publish(home, true, "patch");
+  const busy = path.join(home, "busy");
+  fs.appendFileSync(stub, `
+const cp=require("node:child_process"), original=cp.spawnSync;
+cp.spawnSync=(cmd,...args)=>cmd!=="/bin/ps"?original(cmd,...args):{
+ status:0,stderr:"",stdout:process.pid+" node node\\n"+(fs.existsSync(__dirname+"/busy")?"42 Claude Claude --chrome-native-host\\n43 node knowledge-loom.mjs\\n":"")
+};
+const timers=require("node:timers/promises"),wait=timers.setTimeout;
+timers.setTimeout=(ms,...args)=>wait(ms===15000?150:ms,...args);
+require("node:module").syncBuiltinESMExports();
+`);
+  const setup = (...flags: string[]) => {
+    const result = call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--apply", ...flags);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const trigger = () => {
+    const result = spawnSync(process.execPath, [entry, "hook", "--runtime", "claude"], {
+      env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }), encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const until = async (condition: () => boolean) => {
+    for (let i = 0; i < 150 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(condition());
+  };
+  setup("--native-maintain");
+  const previous = current();
+  const state = () => JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
+  const pinned = JSON.parse(call(entry, "route", "--runtime", "claude", "--mode", "skill", "--operation", "read-only").stdout).skillRoot;
+  const dependency = path.resolve(pinned, "../managed/maintenance.cjs");
+  const originalBytes = fs.readFileSync(dependency);
+  const grant = state().bindingsHash;
+  fs.writeFileSync(busy, "");
+  trigger();
+  await until(() => !!state().prepared);
+  assert.equal(current(), previous);
+  setup();
+  fs.unlinkSync(busy);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(current(), previous);
+  setup("--native-maintain");
+  assert.notEqual(state().bindingsHash, grant);
+  fs.writeFileSync(busy, "");
+  trigger();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(current(), previous);
+  fs.unlinkSync(busy);
+  await until(() => state().installedVersion === "0.12.2");
+  assert.notEqual(current(), previous);
+  assert.deepEqual(fs.readFileSync(dependency), originalBytes);
+  assert.notDeepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), originalBytes);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.1");
+  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.2");
+});
+
+
+test("supervised and native updates preserve restricted directories", async t => {
+  for (const native of [false, true]) {
+    const { home, root, current, setup, call } = fixture(t);
+    const stub = publish(home, true, "patch");
+    fs.appendFileSync(stub, `
+const cp=require("node:child_process"),original=cp.spawnSync;
+cp.spawnSync=(cmd,...args)=>cmd!=="/bin/ps"?original(cmd,...args):{status:0,stderr:"",stdout:process.pid+" node node"};
+require("node:module").syncBuiltinESMExports();
+`);
+    if (native) assert.equal(call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--apply", "--native-maintain").status, 0);
+    else setup("--supervised");
+    const original = current();
+    const folder = path.join(original, "skills/use-knowledge-vault/references");
+    fs.chmodSync(folder, 0o700);
+    const grant = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).bindingsHash;
+    const blocked = call("-r", stub, path.join(original, "managed/maintenance.cjs"), "use", ...(native ? ["--after-start", grant] : []));
+    assert.match(blocked.stdout, /directory permissions/);
+    assert.equal(current(), original);
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
+  }
+});
+
+function nativeFixture(t: TestContext, extra = "") {
+  const f = fixture(t);
+  const { home, env, root, entry, call } = f;
+  const stub = publish(home, true, "patch");
+  fs.appendFileSync(stub, `
+const cp=require("node:child_process"), original=cp.spawnSync;
+let scans=0;
+cp.spawnSync=(cmd,...args)=>{
+  if(cmd!=="/bin/ps")return original(cmd,...args);
+  ++scans;
+  if(process.argv.includes("--after-start"))fs.appendFileSync(__dirname+"/scans",".");
+  return {status:0,stderr:"",stdout:process.pid+" node node\\n42 Orca Orca app-server\\n43 Claude Claude --chrome-native-host"};
+};
+const timers=require("node:timers/promises"), wait=timers.setTimeout;
+timers.setTimeout=(ms,...args)=>wait(ms===15000?1:ms,...args);
+if(process.argv.includes("--after-start"))fs.appendFileSync(__dirname+"/jobs",".");
+${extra}
+require("node:module").syncBuiltinESMExports();
+`);
+  const setup = call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--native-maintain", "--apply");
+  assert.equal(setup.status, 0, setup.stderr);
+  const snapshot = () => fs.readFileSync(path.join(root, "state.json"), "utf8");
+  const state = () => JSON.parse(snapshot());
+  const start = (runtime: string, wrapped = false, observe = false) => spawnSync(process.execPath,
+    [...(wrapped ? [entry, "session", "--read-only", "--", process.execPath] : []),
+      entry, "hook", "--home", home, "--runtime", runtime, ...(observe ? ["--operation", "read-only"] : [])],
+    { env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, timeout: 20000, encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }) });
+  const until = async (condition: () => boolean) => {
+    const deadline = Date.now() + 45000;
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, "native job did not converge");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
+  return { ...f, state, start, snapshot, until };
+}
+
+test("both read-only clients inherit the session boundary and start no native job", async t => {
+  const { home, start, snapshot } = nativeFixture(t);
+  const before = snapshot();
+  for (const runtime of ["codex", "claude"]) {
+    const result = start(runtime, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.hookEventName, "SessionStart");
+  }
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(snapshot(), before);
+  for (const name of ["jobs", "requests"]) assert.ok(!fs.existsSync(path.join(home, name)));
+});
+
+test("a real reader holds admission beyond 240 retries and the same native job finishes after exit", async t => {
+  const { home, entry, env, state, until, start } = nativeFixture(t);
+  const reader = spawn(process.execPath, [entry, "session", "--read-only", "--", process.execPath,
+    "-e", "console.log('ready');process.stdin.resume()"], { cwd: home, env });
+  t.after(() => { reader.stdin.end(); });
+  await once(reader.stdout, "data");
+  const result = start("claude");
+  assert.equal(result.status, 0, result.stderr);
+  await until(() => (fs.statSync(path.join(home, "scans"), { throwIfNoEntry: false })?.size ?? 0) > 245);
+  assert.equal(state().installedVersion, "0.12.1");
+  assert.equal(state().prepared.installedVersion, "0.12.2");
+  const closed = once(reader, "close");
+  reader.stdin.end();
+  await closed;
+  await until(() => state().installedVersion === "0.12.2");
+  assert.equal(fs.readFileSync(path.join(home, "jobs"), "utf8"), ".");
+});
+
+for (const phase of ["before", "after"]) test("authorized startup recovers " + phase + " native pointer exchange", async t => {
+  const { home, root, current, state, snapshot, until, start, call, entry } = nativeFixture(t, `
+const rename=fs.renameSync;
+fs.renameSync=(a,b)=>{
+  if(!b.endsWith("/current") || fs.existsSync(__dirname+"/cut"))return rename(a,b);
+  if("${phase}"==="after")rename(a,b);
+  fs.writeFileSync(__dirname+"/cut","");
+  process.exit(87);
+};
+`);
+  const previous = current();
+  assert.equal(start("claude").status, 0);
+  await until(() => fs.existsSync(path.join(home, "cut")));
+  assert.equal(current() === previous, phase === "before");
+  assert.ok(state().pending);
+  const before = snapshot();
+  assert.notEqual(start("codex", false, true).status, 0);
+  assert.notEqual(call(entry, "route", "--mode", "skill", "--operation", "read-only").status, 0);
+  assert.equal(snapshot(), before);
+  const resumed = start(phase === "before" ? "claude" : "codex");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  await until(() => state().installedVersion === "0.12.2" && !state().pending);
+  assert.equal(state().nativePending, undefined);
+  assert.equal(fs.realpathSync(path.join(root, "current")), state().bundle);
+  assert.equal(call(entry, "runtime-status").status, 0);
+});
+
+test("alternating admission only discards the unregistered setup copy", t => {
+  const base = "37a5907d8807524397f365e1f4173d54c8b28cf1";
+  if (spawnSync("git", ["cat-file", "-e", base]).status !== 0) return t.skip("requires v0.12.0 history");
+  const { home, root, current, call } = fixture(t);
+  const source = path.join(home, "old");
+  fs.mkdirSync(source);
+  const archive = spawnSync("git", ["archive", base], { maxBuffer: 16000000 });
+  assert.equal(spawnSync("tar", ["-xf", "-"], { cwd: source, input: archive.stdout }).status, 0);
+  assert.equal(call(path.join(source, "managed/maintenance.cjs"), "setup", "--source", source, "--apply").status, 0);
+  const previous = current();
+  const args = ["setup", "--source", PACKAGE_ROOT, "--migrate", "--wait-idle"];
+  const hash = JSON.parse(call(runner, ...args).stdout).hookReview.hash;
+  const stub = path.join(home, "alternate.cjs");
+  fs.writeFileSync(stub, `
+const cp=require("node:child_process"),original=cp.spawnSync;
+let n=0;
+cp.spawnSync=(cmd,...args)=>cmd!=="/bin/ps"?original(cmd,...args):{
+  status:0,stderr:"",stdout:process.pid+" node node\\n42 Orca Orca app-server\\n"+(++n<=6 && n%2===0?"43 node knowledge-loom.mjs":"")
+};
+const timers=require("node:timers/promises"), wait=timers.setTimeout;
+timers.setTimeout=(ms,...args)=>wait(ms===15000?1:ms,...args);
+require("node:module").syncBuiltinESMExports();
+`);
+  const result = call("-r", stub, runner, ...args, "--review", hash, "--apply");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.match(/Waiting for an idle/g)?.length, 3);
+  assert.notEqual(previous, current());
+  assert.deepEqual(fs.readdirSync(path.join(root, "bundles")).sort(), [path.basename(previous), path.basename(current())].sort());
 });
