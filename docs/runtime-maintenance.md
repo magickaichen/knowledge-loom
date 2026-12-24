@@ -28,7 +28,9 @@ skill directory. SessionStart also supplies the current policy. Both clients reg
 UserPromptSubmit. Claude registers PreToolUse for `Read|Skill`. A change to these
 interfaces requires a new reviewed migration. Setup preserves unrelated instructions
 and JSON values. Repeating setup reconciles recognized old Node paths and duplicate
-registrations. A customized block or hook stops the operation.
+registrations. Only the current Node executable and a previous path recorded in the
+verified setup receipt qualify. For legacy installations use the original Node path
+during migration. A customized block or hook stops the operation.
 
 `configured` reports a local configuration check. Verify the actual client, trust prompts,
 project overrides, effective hooks, skill discovery and route in fresh sessions. A trusted
@@ -37,8 +39,12 @@ keep disabled choices. Changed Codex configuration requires another preview and 
 If any effective binding is unknown, leave supervised activation off. Once you can
 guarantee the [supervised launch contract](release-maintenance.md#authorize-a-maintenance-window),
 repeat preview and apply with `--supervised` and start every client through the launcher.
-This authorizes unattended switching at a later maintenance window. It never grants
-vault access, hook trust or permission to start a scheduler.
+Add `--auto-maintain` to both commands only if you also authorize release maintenance
+after successful client exits. Omit it to revoke that option. Neither choice grants
+vault access or hook trust. Use `session --read-only -- CLIENT` for a local-only session.
+Routes and registered hooks recheck the working directory, including a hook event's
+reported directory. A client that skips delivery or changes scope without calling
+the route remains unverified. Keep supervision off if you cannot enforce that boundary.
 
 ## Applicability notice
 
@@ -238,8 +244,8 @@ Local contract-authorized reads remain available while the mutating route is pau
 alone is not an advisory.
 
 `runtime-status --home PATH` reports route configuration and installed state without a release lookup
-or vault fetch. `automaticMaintenance: false` means actual runtime activation still needs verification;
-a caller-supplied runtime name is not evidence of model-driven execution.
+or vault fetch. `automaticMaintenance` reports exit maintenance authorization.
+Verify client loading and trust separately even if the flag is true.
 
 Remote failure leaves local reads, authorized edits, and commits available, with durable pending sync.
 Use the same publication route after the bounded retry interval, or the explicit resolution path when

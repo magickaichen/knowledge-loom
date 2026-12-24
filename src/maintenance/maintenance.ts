@@ -20,6 +20,7 @@ export interface MaintenanceOptions {
   targets?: string[];
   loadedVersion?: string;
   pin?: string;
+  afterSession?: string;
   lockWaitMs?: number;
 }
 interface InstallationLink { originalLink?: string; target: string; backup: string; route: "copy" | "symlink" | "skills-cli"; }
@@ -145,7 +146,7 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   }
   delete state.adopting;
 }
-export interface MaintenancePorts { executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
+export interface MaintenancePorts { checkScope?: () => void; executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
 const RELEASE_INTERVAL = 604_800_000;
 
 function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
@@ -241,8 +242,17 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
   if (state.schema !== 1) throw new Error("unsupported installation schema");
   const binding = path.join(root, "runtimes.json");
+  if (options.afterSession !== undefined) {
+    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash ||
+        options.afterSession !== state.bindingsHash || digest(binding) !== state.bindingsHash ||
+        options.bootstrapRunner !== path.join(state.bundle, RUNNER) || options.pin !== undefined ||
+        JSON.parse(fs.readFileSync(binding, "utf8")).automatic !== true) {
+      throw new Error("session authorization changed; retry from a new session");
+    }
+  }
   const pointerPath = path.join(root, "current");
   const verifyOwner = (active: State | Pending, executing = true) => {
+    ports.checkScope?.();
     verifyTree(root, active);
     if (!fs.lstatSync(entryPoint).isFile() || (fs.lstatSync(entryPoint).mode & 0o777) !== 0o600 || fs.readFileSync(entryPoint, "utf8") !== launcher ||
         fs.realpathSync(pointerPath) !== active.bundle || digest(path.join(active.bundle, RUNNER)) !== active.runnerHash ||

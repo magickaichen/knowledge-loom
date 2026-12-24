@@ -12,6 +12,9 @@ export interface ReleaseSource {
   resolve?(release: Release): Promise<Release>;
   stage(release: Release, destination: string): Promise<void>;
 }
+function releaseMode(relative: string): number {
+  return relative.endsWith("/scripts/knowledge-loom.mjs") ? 0o755 : 0o644;
+}
 const REPOSITORY = "magickaichen/knowledge-loom";
 async function download(url: string): Promise<Uint8Array> {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000), headers: { Accept: "application/vnd.github+json" } });
@@ -78,6 +81,7 @@ export const githubReleases: ReleaseSource = {
       const entry = record(item);
       if (typeof entry.path !== "string" || !include(entry.path) || entry.type === "tree") continue;
       if (entry.type !== "blob" || !["100644", "100755"].includes(String(entry.mode)) || typeof entry.sha !== "string") throw new Error("unsafe release entry");
+      if (entry.mode !== "100" + releaseMode(entry.path).toString(8)) throw new Error("unsafe Git mode: " + entry.path);
       expected.set(entry.path, entry.sha);
     }
     let expanded = 0;
@@ -100,7 +104,8 @@ export const githubReleases: ReleaseSource = {
       const target = path.join(destination, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, contents, { flag: "wx" });
-      if (target.endsWith("/scripts/knowledge-loom.mjs")) fs.chmodSync(target, 0o755);
+      fs.chmodSync(target, releaseMode(relative));
+      if ((fs.statSync(target).mode & 0o777) !== releaseMode(relative)) throw new Error("unsafe installed mode: " + relative);
     }
     if (expected.size) throw new Error("missing release files");
   },

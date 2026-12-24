@@ -27,10 +27,11 @@ export function validateBundle(root: string): string {
   const manifest: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   if (!manifest || typeof manifest !== "object" || !("version" in manifest) || typeof manifest.version !== "string" || !isStableVersion(manifest.version)) throw new Error("invalid stable bundle version");
   let runner: string | undefined;
+  const shared = new Map<string, string>();
   for (const name of SKILLS) {
     const skill = path.join(root, "skills", name);
     fingerprint(skill);
-    const requiredFiles = ["licenses/yaml.txt"];
+    const requiredFiles = ["licenses/yaml.txt", "references/protocol.md", "references/synchronization.md"];
     if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
       for (const legacy of ["references/contract-schema.md", "references/governed/contract-schema.md"]) {
         if (fs.existsSync(path.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
@@ -38,7 +39,11 @@ export function validateBundle(root: string): string {
       requiredFiles.push("references/managed/contract-schema.md");
     }
     for (const required of requiredFiles) {
-      if (!fs.statSync(path.join(skill, required)).isFile()) throw new Error(`missing bundle file: ${required}`);
+      const file = path.join(skill, required);
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing bundle file: ${required}`);
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.trim() || (shared.has(required) && shared.get(required) !== text)) throw new Error("incoherent bundle file: " + required);
+      shared.set(required, text);
     }
     if (!fs.readFileSync(path.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);
     const script = path.join(skill, "scripts", "knowledge-loom.mjs");
@@ -46,7 +51,6 @@ export function validateBundle(root: string): string {
     if (runner !== undefined && contents !== runner) throw new Error("incoherent bundle runners");
     runner = contents;
     if (spawnSync(process.execPath, ["--check", script], { timeout: 10_000 }).status !== 0) throw new Error("invalid bundle runner");
-    if (!fs.statSync(path.join(skill, "references", "protocol.md")).isFile()) throw new Error("missing protocol");
   }
   return manifest.version;
 }

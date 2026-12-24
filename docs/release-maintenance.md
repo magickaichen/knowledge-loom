@@ -26,26 +26,45 @@ and tools retaining a cache after exit break that assumption. Omit the flag on s
 Reapply setup without the flag to withdraw supervision. Use a local macOS or Linux filesystem
 supporting flock and atomic exchange, Python 3 with fcntl, Node.js 20+ and Git.
 
-Run the following commands separately. The first two show how to start interactive clients.
-The last is the command for an authorized maintenance job outside client sessions.
+Supervision alone permits switching during an authorized maintenance operation. To also
+authorize outbound release checks, staging and activation on normal client exit, preview
+and apply the separate option from the trusted release root, keeping your other setup flags.
+
+```sh
+node managed/maintenance.cjs setup --source "$PWD" --supervised --auto-maintain
+node managed/maintenance.cjs setup --source "$PWD" --supervised --auto-maintain --apply
+```
+
+Start each interactive client through the same owner. For a strictly local session, use
+the third form to suppress the exit job and keep all vault operations read-only.
 
 ```sh
 owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
 node "$owner" session -- codex
 node "$owner" session -- claude
-node "$owner" use
+node "$owner" session --read-only -- codex
 ```
 
-Schedule `use` in a trusted neutral directory under the same account and HOME, with the
-approved Node and Python paths. No scheduler is installed. A governed route can prepare
-a release during use. The next authorized job can activate it without downloading it again.
+After a successful client exit, the supervisor drops its reader lock and waits for a
+separate maintenance process. The process rechecks the generation and setup approval
+under the installation lock, then honors the pin, retry delay and seven-day interval.
+A fresh prepared release can switch offline. The next successful exit retries deferred
+work. Failures go to stderr and preserve the client exit code. A failed or signaled
+client skips the job. No daemon or scheduler runs between sessions.
+
+To revoke exit maintenance, stop clients and repeat preview and apply from the installed
+release without `--auto-maintain`. Use the installed source and runner after an upgrade
+(`cd "$HOME/.local/share/knowledge-loom/current"` first). For a separate authorized check
+or recovery run `node "$owner" use` from a neutral directory. A governed vault operation
+can still prepare a release under its own authorization. Hooks never launch the exit job.
+
 The client wrapper holds a shared lock on the installation directory for its lifetime.
 The writer takes a nonblocking exclusive lock before its final checks and keeps it through
 readback. A reader arriving during download delays the switch. A client arriving during
 activation must retry. This is cooperative admission. A command run outside the wrapper
 cannot establish that other clients are idle.
 
-- `prepared` means a candidate is on disk. Close active clients and run the job again.
+- `prepared` means a candidate is on disk. Close active clients. A successful opted-in exit retries activation.
   Without supervised approval, the job keeps the old installation active.
 - `updated` means the pointer, adopted paths, runner, skills and registered configuration
   passed local readback. Runtime loading and trust are still unverified.
@@ -65,7 +84,9 @@ directory, including a rollback to an earlier version. Renew governance after ea
 The GitHub repository, its published stable tags, GitHub API and HTTPS transport form
 the trust boundary. A tag resolves to a commit and tree. The owner compares the extracted
 package, runner, interface, four skill trees and optional advisories against the Git blob
-IDs from that tree. It rejects truncated trees and redirects. It checks the approved
+IDs and file modes from that tree. Skill scripts must be executable (100755), other
+files regular (100644). Every skill must include matching protocol and synchronization
+rules. Init and audit must agree on the managed contract schema. It rejects truncated trees and redirects. It checks the approved
 interface digest before running the candidate probe. The probe must understand the current
 registrations without changing them. The build checks the distributed runner against source.
 This provides no independent signature against repository or publisher compromise.

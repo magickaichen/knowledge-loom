@@ -7410,13 +7410,16 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = __dirname;
 const command = process.argv[2];
+const readOnly = process.argv[3] === "--read-only";
+const client = readOnly ? 5 : 4;
+const { spawnSync } = require("node:child_process");
 let fd;
 if (command === "session" || command === "route" || command === "hook" || command === "runtime-status" || command === "status") {
   fd = fs.openSync(root, "r");
-  const lock = require("node:child_process").spawnSync("python3", ["-I", "-B", "-c", "import fcntl;fcntl.flock(3,fcntl.LOCK_SH|fcntl.LOCK_NB)"], {stdio:["ignore","ignore","ignore",fd],timeout:5000});
+  const lock = spawnSync("python3", ["-I", "-B", "-c", "import fcntl;fcntl.flock(3,fcntl.LOCK_SH|fcntl.LOCK_NB)"], {stdio:["ignore","ignore","ignore",fd],timeout:5000});
   if (lock.status !== 0) throw new Error("Installation busy or flock unavailable. Retry after maintenance.");
   if (command === "session") {
-    if (process.argv[3] !== "--" || !process.argv[4]) throw new Error("session -- CLIENT [ARGS...]");
+    if (process.argv[client - 1] !== "--" || !process.argv[client]) throw new Error("session [--read-only] -- CLIENT [ARGS...]");
   }
 }
 const state = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
@@ -7431,10 +7434,18 @@ if (path.dirname(bundle) !== path.join(root, "bundles") || fs.realpathSync(file)
 if (command === "session") {
   const home = path.resolve(root, "../../..");
   if (fs.realpathSync(require("node:os").homedir()) !== home) throw new Error("Session HOME differs from installation");
-  const check = require("node:child_process").spawnSync(process.execPath, [file, "runtime-status", "--home", home], {encoding:"utf8",timeout:10000});
+  const check = spawnSync(process.execPath, [file, "runtime-status", "--home", home], {encoding:"utf8",timeout:10000});
   if (check.status || !check.stdout || JSON.parse(check.stdout).status !== "configured") throw new Error("Session paused. Check runtime-status and resume setup.");
-  const result = require("node:child_process").spawnSync(process.argv[4], process.argv.slice(5), {stdio:["inherit","inherit","inherit",fd]});
+  const result = spawnSync(process.argv[client], process.argv.slice(client + 1), {stdio:["inherit","inherit","inherit",fd]});
+  fs.closeSync(fd);
   process.exitCode = result.status ?? 1;
+  if (result.status === 0 && !readOnly && state.supervised && state.bindingsHash && JSON.parse(check.stdout).automaticMaintenance === true) {
+    try {
+      if (require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== active.runnerHash) throw new Error("runner changed");
+      const job = spawnSync(process.execPath, [file, "use", "--home", home, "--after-session", state.bindingsHash], {encoding:"utf8"});
+      if (job.status !== 0) console.error("Maintenance deferred:", job.stderr || job.stdout || job.error);
+    } catch (error) { console.error("Maintenance deferred:", error.message); }
+  }
 } else require(file);
 `;
 function digest(file) {
@@ -8160,7 +8171,7 @@ function check(intent) {
   } else if (current.text === intent.before && current.permission === intent.permission && (!original.permission || original.text === intent.after)) return false;
   throw new Error(`configuration changed during setup; inspect ${intent.path} and preserved ${intent.original}`);
 }
-function beginConfiguration(root2, changes, supervised) {
+function beginConfiguration(root2, changes, supervised, automatic = false) {
   const marker = import_node_path5.default.join(root2, "configuring");
   if (!import_node_fs5.default.existsSync(marker)) {
     const intents = changes.map((change) => ({
@@ -8168,10 +8179,10 @@ function beginConfiguration(root2, changes, supervised) {
       permission: observe(change.path).permission,
       original: import_node_path5.default.join(import_node_path5.default.dirname(change.path), ".loom-" + (0, import_node_crypto4.randomUUID)())
     }));
-    atomicWriteText(marker, JSON.stringify({ intents, supervised }));
+    atomicWriteText(marker, JSON.stringify({ intents, supervised, automatic }));
   }
   const saved = JSON.parse(import_node_fs5.default.readFileSync(marker, "utf8"));
-  if (saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
+  if (!!saved.automatic !== automatic || saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
   for (const [index, intent] of saved.intents.entries()) {
     if (intent.path !== changes[index]?.path || intent.after !== changes[index]?.after || import_node_path5.default.dirname(intent.original) !== import_node_path5.default.dirname(intent.path) || !/^\.loom-[a-f0-9-]+$/.test(import_node_path5.default.basename(intent.original))) throw new Error("configuration changed during recovery");
     check(intent);
@@ -8317,10 +8328,11 @@ function validateBundle(root2) {
   const manifest = JSON.parse(import_node_fs7.default.readFileSync(import_node_path6.default.join(root2, "package.json"), "utf8"));
   if (!manifest || typeof manifest !== "object" || !("version" in manifest) || typeof manifest.version !== "string" || !isStableVersion(manifest.version)) throw new Error("invalid stable bundle version");
   let runner;
+  const shared = /* @__PURE__ */ new Map();
   for (const name of SKILLS) {
     const skill = import_node_path6.default.join(root2, "skills", name);
     fingerprint(skill);
-    const requiredFiles = ["licenses/yaml.txt"];
+    const requiredFiles = ["licenses/yaml.txt", "references/protocol.md", "references/synchronization.md"];
     if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
       for (const legacy of ["references/contract-schema.md", "references/governed/contract-schema.md"]) {
         if (import_node_fs7.default.existsSync(import_node_path6.default.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
@@ -8328,7 +8340,11 @@ function validateBundle(root2) {
       requiredFiles.push("references/managed/contract-schema.md");
     }
     for (const required of requiredFiles) {
-      if (!import_node_fs7.default.statSync(import_node_path6.default.join(skill, required)).isFile()) throw new Error(`missing bundle file: ${required}`);
+      const file = import_node_path6.default.join(skill, required);
+      if (!import_node_fs7.default.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing bundle file: ${required}`);
+      const text = import_node_fs7.default.readFileSync(file, "utf8");
+      if (!text.trim() || shared.has(required) && shared.get(required) !== text) throw new Error("incoherent bundle file: " + required);
+      shared.set(required, text);
     }
     if (!import_node_fs7.default.readFileSync(import_node_path6.default.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);
     const script = import_node_path6.default.join(skill, "scripts", "knowledge-loom.mjs");
@@ -8336,7 +8352,6 @@ function validateBundle(root2) {
     if (runner !== void 0 && contents !== runner) throw new Error("incoherent bundle runners");
     runner = contents;
     if ((0, import_node_child_process4.spawnSync)(process.execPath, ["--check", script], { timeout: 1e4 }).status !== 0) throw new Error("invalid bundle runner");
-    if (!import_node_fs7.default.statSync(import_node_path6.default.join(skill, "references", "protocol.md")).isFile()) throw new Error("missing protocol");
   }
   return manifest.version;
 }
@@ -8873,6 +8888,9 @@ function unzipSync(data, opts) {
 
 // src/maintenance/releases.ts
 var import_node_crypto7 = require("node:crypto");
+function releaseMode(relative) {
+  return relative.endsWith("/scripts/knowledge-loom.mjs") ? 493 : 420;
+}
 var REPOSITORY = "magickaichen/knowledge-loom";
 async function download(url) {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(3e4), headers: { Accept: "application/vnd.github+json" } });
@@ -8941,6 +8959,7 @@ var githubReleases = {
       const entry2 = record(item);
       if (typeof entry2.path !== "string" || !include(entry2.path) || entry2.type === "tree") continue;
       if (entry2.type !== "blob" || !["100644", "100755"].includes(String(entry2.mode)) || typeof entry2.sha !== "string") throw new Error("unsafe release entry");
+      if (entry2.mode !== "100" + releaseMode(entry2.path).toString(8)) throw new Error("unsafe Git mode: " + entry2.path);
       expected.set(entry2.path, entry2.sha);
     }
     let expanded = 0;
@@ -8963,7 +8982,8 @@ var githubReleases = {
       const target = import_node_path7.default.join(destination, relative);
       import_node_fs9.default.mkdirSync(import_node_path7.default.dirname(target), { recursive: true });
       import_node_fs9.default.writeFileSync(target, contents, { flag: "wx" });
-      if (target.endsWith("/scripts/knowledge-loom.mjs")) import_node_fs9.default.chmodSync(target, 493);
+      import_node_fs9.default.chmodSync(target, releaseMode(relative));
+      if ((import_node_fs9.default.statSync(target).mode & 511) !== releaseMode(relative)) throw new Error("unsafe installed mode: " + relative);
     }
     if (expected.size) throw new Error("missing release files");
   }
@@ -9155,8 +9175,14 @@ async function maintainLocked(options, ports, trackWriter) {
   const state = JSON.parse(import_node_fs10.default.readFileSync(stateFile, "utf8"));
   if (state.schema !== 1) throw new Error("unsupported installation schema");
   const binding2 = import_node_path8.default.join(root2, "runtimes.json");
+  if (options.afterSession !== void 0) {
+    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash || options.afterSession !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.bootstrapRunner !== import_node_path8.default.join(state.bundle, RUNNER) || options.pin !== void 0 || JSON.parse(import_node_fs10.default.readFileSync(binding2, "utf8")).automatic !== true) {
+      throw new Error("session authorization changed; retry from a new session");
+    }
+  }
   const pointerPath = import_node_path8.default.join(root2, "current");
   const verifyOwner = (active, executing = true) => {
+    ports.checkScope?.();
     verifyTree(root2, active);
     if (!import_node_fs10.default.lstatSync(entryPoint).isFile() || (import_node_fs10.default.lstatSync(entryPoint).mode & 511) !== 384 || import_node_fs10.default.readFileSync(entryPoint, "utf8") !== launcher || import_node_fs10.default.realpathSync(pointerPath) !== active.bundle || digest(import_node_path8.default.join(active.bundle, RUNNER)) !== active.runnerHash || executing && ports.executable && !ports.executable.equals(import_node_fs10.default.readFileSync(import_node_path8.default.join(active.bundle, RUNNER)))) {
       throw new Error("external maintenance owner differs; complete setup before updating skills");
@@ -10456,10 +10482,19 @@ function checkProject(home, cwd) {
 function codexTrust(home) {
   return (0, import_node_crypto11.createHash)("sha256").update(readText(import_node_path13.default.join(home, ".codex/config.toml"))).digest("hex");
 }
+function pluginOwners(home, selected) {
+  const value = selected.includes("claude") ? record2(import_node_path13.default.join(home, ".claude/settings.json")).enabledPlugins : void 0;
+  if (value !== void 0 && !isUnknownRecord(value)) throw new Error("unknown Claude plugin ownership");
+  const claude = Object.entries(value ?? {}).filter(([key, enabled]) => key.split("@")[0] === "knowledge-loom" && enabled !== false).map(([key]) => key);
+  const codex = selected.includes("codex") ? readText(import_node_path13.default.join(home, ".codex/config.toml")).split(/(?=^\s*\[)/m).filter((section) => /^\s*\[plugins\.["']knowledge-loom(?:@|["'])/.test(section) && !/^\s*enabled\s*=\s*false\s*(?:#.*)?$/m.test(section)).map(() => "enabled or unknown Knowledge Loom plugin owner in config.toml") : [];
+  return { claude, codex };
+}
 function checkRouting(home) {
   const options = { home, apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
   assertHomeDirectories(home);
   const receipt = record2(import_node_path13.default.join(root(home), "runtimes.json"));
+  const plugins = pluginOwners(home, clients(home));
+  if (plugins.claude.length || plugins.codex.length) throw new Error("plugin ownership changed; review setup");
   const permissions = receipt.permissions;
   if (clients(home).includes("codex") && receipt.codexTrust !== codexTrust(home)) throw new Error("Codex trust changed; review setup");
   if (!isUnknownRecord(permissions)) throw new Error("missing managed permissions");
@@ -10474,6 +10509,17 @@ function checkRouting(home) {
   }
 }
 function configuration(options) {
+  const receipt = import_node_path13.default.join(root(options.home), "runtimes.json");
+  const nodes = [quote(process.execPath)];
+  if (import_node_fs15.default.existsSync(receipt) && digest(receipt) === record2(import_node_path13.default.join(root(options.home), "state.json")).bindingsHash) {
+    const previous = record2(receipt).node;
+    if (typeof previous === "string" && import_node_path13.default.isAbsolute(previous)) nodes.push(quote(previous));
+  }
+  const normalize = (text, replacement = quote(process.execPath)) => text.split("\n").map((line) => {
+    const node = nodes.find((prefix) => line.startsWith(prefix + " " + quote(entry(options.home)) + " "));
+    if (replacement === "NODE" && /^NODE /.test(line)) throw new Error("custom managed block");
+    return node ? replacement + line.slice(node.length) : line;
+  }).join("\n");
   return clients(options.home, options.selected).flatMap((runtime) => {
     const instructionPath = import_node_path13.default.join(options.home, `.${runtime}`, runtime === "codex" ? "AGENTS.md" : "CLAUDE.md");
     const before = readText(instructionPath);
@@ -10483,10 +10529,9 @@ function configuration(options) {
     const block = binding(options.home, runtime);
     if (start >= 0) {
       const previous = before.slice(start, end + END.length);
-      const normalize = (text) => text.replace(/^'\/[^']+' (?='.*maintenance\.cjs' route )/gm, "NODE ");
-      const legacy = normalize(previous).replaceAll(quote(entry(options.home)), "ENTRY").replaceAll(quote(options.home), "HOME");
+      const legacy = normalize(previous, "NODE").replaceAll(quote(entry(options.home)), "ENTRY").replaceAll(quote(options.home), "HOME");
       const expected = runtime === "claude" ? "866439e769df4f2fe41ff05518c97eb721aaa754e403cb8de52082423e924265" : "1e9d42e2af61d4251e8c18966758633f9ac3f5cbfe1badb67aed6fcfb8b84c9c";
-      if (normalize(previous) !== normalize(block) && (0, import_node_crypto11.createHash)("sha256").update(legacy).digest("hex") !== expected) {
+      if (normalize(previous) !== block && (0, import_node_crypto11.createHash)("sha256").update(legacy).digest("hex") !== expected) {
         throw new Error("custom managed block; preserve and reconcile " + instructionPath);
       }
     }
@@ -10495,7 +10540,7 @@ function configuration(options) {
     const originalConfig = readText(configPath);
     const config = record2(configPath);
     if (originalConfig !== readText(configPath)) throw new Error("configuration changed during preview");
-    if (config.disableAllHooks === true || runtime === "codex" && /^\s*(?:codex_)?hooks\s*=\s*false\b/m.test(readText(import_node_path13.default.join(options.home, ".codex/config.toml")))) throw new Error(`hooks disabled for ${runtime}; preserve user settings`);
+    if (config.disableAllHooks === true || runtime === "codex" && /(?:^|[.{,])\s*["']?(?:codex_)?hooks["']?\s*=\s*false\b/m.test(readText(import_node_path13.default.join(options.home, ".codex/config.toml")))) throw new Error(`hooks disabled for ${runtime}; preserve user settings`);
     const command2 = `${quote(process.execPath)} ${quote(entry(options.home))} hook --home ${quote(options.home)} --runtime ${runtime}`;
     const hooks = config.hooks ??= {};
     if (!isUnknownRecord(hooks)) throw new Error(`invalid hooks: ${configPath}`);
@@ -10512,8 +10557,7 @@ function configuration(options) {
         const owned = group.hooks.filter((hook2) => isUnknownRecord(hook2) && typeof hook2.command === "string" && hook2.command.includes("knowledge-loom/maintenance.cjs"));
         if (!owned.length) return true;
         const hook = owned[0];
-        const suffix = command2.slice(quote(process.execPath).length);
-        if (group.hooks.length !== 1 || !isUnknownRecord(hook) || hook.type !== "command" || typeof hook.command !== "string" || !hook.command.endsWith(suffix) || !/^'\/[^']+'$/.test(hook.command.slice(0, -suffix.length)) || Object.keys(hook).some((key) => !["command", "type", "timeout"].includes(key)) || Object.keys(group).some((key) => !["hooks", "matcher"].includes(key)) || group.matcher !== (event === "PreToolUse" ? "Read|Skill" : void 0) || hook.timeout !== (event === "PreToolUse" ? 120 : 10)) throw new Error(`custom hook conflict: ${configPath}`);
+        if (group.hooks.length !== 1 || !isUnknownRecord(hook) || hook.type !== "command" || typeof hook.command !== "string" || normalize(hook.command) !== command2 || Object.keys(hook).some((key) => !["command", "type", "timeout"].includes(key)) || Object.keys(group).some((key) => !["hooks", "matcher"].includes(key)) || group.matcher !== (event === "PreToolUse" ? "Read|Skill" : void 0) || hook.timeout !== (event === "PreToolUse" ? 120 : 10)) throw new Error(`custom hook conflict: ${configPath}`);
         return false;
       });
       hooks[event] = [...retained, { ...event === "PreToolUse" ? { matcher: "Read|Skill" } : {}, hooks: [{ type: "command", command: command2, timeout: event === "PreToolUse" ? 120 : 10 }] }];
@@ -10555,7 +10599,7 @@ async function setup(options, check2, trackWriter) {
     if (!import_node_fs15.default.lstatSync(target, { throwIfNoEntry: false })) import_node_fs15.default.cpSync(import_node_path13.default.join(source, "skills", name), target, { recursive: true });
   }
   const selected = clients(options.home, options.selected);
-  const apply = beginConfiguration(root(options.home), changes, !!options.supervised);
+  const apply = beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic);
   if (!check2 || !trackWriter) throw new Error("setup requires installation ownership");
   const adoption = await check2();
   if (!["bootstrapped", "ready", "recovered"].includes(adoption.status)) throw new Error(`installation ${adoption.status}; setup has not configured routing`);
@@ -10573,7 +10617,7 @@ async function setup(options, check2, trackWriter) {
     import_node_fs15.default.symlinkSync(import_node_path13.default.join(shared, name), target);
   }
   const finish = await apply(trackWriter);
-  atomicWriteText(import_node_path13.default.join(root(options.home), "runtimes.json"), JSON.stringify({ clients: selected, codexTrust: codexTrust(options.home), permissions: Object.fromEntries(changes.map((change) => [change.path, permission(change.path)])) }));
+  atomicWriteText(import_node_path13.default.join(root(options.home), "runtimes.json"), JSON.stringify({ clients: selected, node: process.execPath, automatic: !!options.automatic, codexTrust: codexTrust(options.home), permissions: Object.fromEntries(changes.map((change) => [change.path, permission(change.path)])) }));
   if (readText(entry(options.home)) !== launcher) throw new Error("external owner changed");
   probe(current, options.home);
   sealBindings(root(options.home), !!options.supervised);
@@ -10583,6 +10627,7 @@ async function setup(options, check2, trackWriter) {
 async function route(options, ports, releaseOnly = false) {
   if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
+  checkScope(options.home, context.cwd);
   const vault = releaseOnly ? void 0 : options.id ? resolveId(options.id, context.registryPath) : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
   if (!vault && options.mode === "project") return { release: { status: "not-applicable" }, vault: { status: "not-applicable" } };
   if (vault) validateAuthority(vault);
@@ -10595,7 +10640,6 @@ async function route(options, ports, releaseOnly = false) {
   const id = pinned && import_node_path13.default.basename(pinned);
   const routing = instructions(options.home, options.runtime);
   if (!readOnly) {
-    checkProject(options.home, context.cwd);
     if (pinned && options.loadedVersion && options.loadedVersion !== inspectRelease(options.home, void 0, Date.now()).installedVersion) {
       return { runtime: options.runtime, release: inspectRelease(options.home, options.loadedVersion, Date.now()), vault: { status: "governance-required" }, instruction: "Reload the pinned generation before continuing." };
     }
@@ -10649,20 +10693,22 @@ function previewSetup(options) {
     return import_node_fs15.default.lstatSync(target, { throwIfNoEntry: false }) ? [{ path: target, canonical: import_node_fs15.default.realpathSync(target) }] : [];
   }));
   const duplicates = installations.filter((installation) => !installation.path.startsWith(import_node_path13.default.join(home, ".agents/skills") + import_node_path13.default.sep) && installation.canonical !== installations.find((candidate) => candidate.path === import_node_path13.default.join(home, ".agents/skills", import_node_path13.default.basename(installation.path)))?.canonical);
-  const pluginsValue = record2(import_node_path13.default.join(home, ".claude/settings.json")).enabledPlugins;
-  const enabled = isUnknownRecord(pluginsValue) ? pluginsValue : {};
-  const plugins = { claude: Object.keys(enabled).filter((key) => key.split("@")[0] === "knowledge-loom" && enabled[key] === true), codex: readText(import_node_path13.default.join(home, ".codex/config.toml")).split(/(?=^\s*\[)/m).filter((section) => /^\s*\[plugins\.["']knowledge-loom(?:@|["'])/.test(section) && !/^\s*enabled\s*=\s*false\s*(?:#.*)?$/m.test(section)).map(() => "enabled or unknown Knowledge Loom plugin owner in config.toml") };
+  const plugins = pluginOwners(home, clients(home, options.selected));
   return {
     installations,
     duplicates,
     plugins,
     status: "preview",
     owner: "shared-skills",
-    automaticMaintenance: false,
+    automaticMaintenance: !!options.automatic,
     supervised: !!options.supervised,
     runtimes: Object.fromEntries(clients(home, options.selected).map((runtime) => [runtime, { version: "unknown", reload: "unknown", loadedVersion: "unknown", hookActivation: "unverified", instructionRoute: "user-level" }])),
     changes: configuration(options).map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after }))
   };
+}
+function checkScope(home, cwd) {
+  checkProject(home, cwd);
+  if (import_node_fs15.default.existsSync(import_node_path13.default.join(root(home), "runtimes.json"))) checkRouting(home);
 }
 async function toolHook(input, options, ports) {
   if (options.runtime !== "claude" || !isUnknownRecord(input.tool_input)) return {};
@@ -10671,6 +10717,7 @@ async function toolHook(input, options, ports) {
   if (tool !== "Read" && tool !== "Skill") return {};
   const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
   try {
+    checkScope(options.home, cwd);
     if (tool === "Skill") {
       if (!SKILLS.some((name) => name === toolInput.skill)) return {};
     } else {
@@ -10693,6 +10740,10 @@ async function runRuntime(command2, args, ports = {}) {
     const flag = args[index];
     if (seen.has(flag)) throw new Error("duplicate option: " + flag);
     seen.add(flag);
+    if (flag === "--auto-maintain" && command2 === "setup") {
+      options.automatic = true;
+      continue;
+    }
     if (flag === "--supervised" && command2 === "setup") {
       options.supervised = true;
       continue;
@@ -10741,9 +10792,11 @@ async function runRuntime(command2, args, ports = {}) {
       checkProject(options.home, ports.cwd ?? process.cwd());
     }
     const configured = installed.status === "read-only";
-    return { status: configured ? "configured" : "routing-incomplete", automaticMaintenance: false, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
+    const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record2(import_node_path13.default.join(root(options.home), "runtimes.json")).automatic === true;
+    return { status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
   }
   if (command2 === "setup") {
+    if (options.automatic && !options.supervised) throw new Error("--auto-maintain requires --supervised");
     if (seen.has("--runtime")) options.selected = options.runtime;
     if (!options.apply) return setup(options);
     const lock = import_node_path13.default.join(root(options.home), "setup.git");
@@ -10772,6 +10825,7 @@ async function runRuntime(command2, args, ports = {}) {
     if (isUnknownRecord(input) && input.hook_event_name === "PreToolUse") return toolHook(input, options, ports);
     if (!isUnknownRecord(input) || !NOTICE_EVENTS.some((event) => event === input.hook_event_name)) return {};
     const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
+    checkScope(options.home, cwd);
     const notice = applicabilityNotice(cwd, registryPath(options));
     if (input.hook_event_name === "UserPromptSubmit") return notice ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } } : {};
     const routing = instructions(options.home, options.runtime);
@@ -10795,7 +10849,7 @@ async function main() {
     return;
   }
   if (command2 === "--help") {
-    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate] [--runtime codex|claude] [--supervised]\nmaintenance session -- CLIENT [ARGS...]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
+    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate] [--runtime codex|claude] [--supervised [--auto-maintain]]\nmaintenance session [--read-only] -- CLIENT [ARGS...]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
     return;
   }
   if (command2 !== "bootstrap" && command2 !== "status" && command2 !== "use") throw new Error("expected bootstrap, status, or use; see --help");
@@ -10805,6 +10859,7 @@ async function main() {
     const value = args[index + 1];
     if (!value) throw new Error(`missing value: ${flag}`);
     if (flag === "--home") options.home = value;
+    else if (flag === "--after-session" && command2 === "use") options.afterSession = value;
     else if (flag === "--source") options.source = value;
     else if (flag === "--target") (options.targets ??= []).push(value);
     else if (flag === "--pin") options.pin = value;
@@ -10815,8 +10870,9 @@ async function main() {
     console.log(JSON.stringify(inspectRelease(options.home, options.loadedVersion, Date.now()), null, 2));
     return;
   }
-  if (command2 === "use") checkProject(import_node_fs16.default.realpathSync(options.home), process.cwd());
-  const result = await maintain(options, ports);
+  const checkScope2 = () => checkProject(import_node_fs16.default.realpathSync(options.home), process.cwd());
+  if (command2 === "use") checkScope2();
+  const result = await maintain(options, command2 === "use" ? { ...ports, checkScope: checkScope2 } : ports);
   console.log(JSON.stringify(result, null, 2));
   if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;
 }

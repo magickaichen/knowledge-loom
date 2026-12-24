@@ -11,13 +11,16 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = __dirname;
 const command = process.argv[2];
+const readOnly = process.argv[3] === "--read-only";
+const client = readOnly ? 5 : 4;
+const { spawnSync } = require("node:child_process");
 let fd;
 if (command === "session" || command === "route" || command === "hook" || command === "runtime-status" || command === "status") {
   fd = fs.openSync(root, "r");
-  const lock = require("node:child_process").spawnSync("python3", ["-I", "-B", "-c", "import fcntl;fcntl.flock(3,fcntl.LOCK_SH|fcntl.LOCK_NB)"], {stdio:["ignore","ignore","ignore",fd],timeout:5000});
+  const lock = spawnSync("python3", ["-I", "-B", "-c", "import fcntl;fcntl.flock(3,fcntl.LOCK_SH|fcntl.LOCK_NB)"], {stdio:["ignore","ignore","ignore",fd],timeout:5000});
   if (lock.status !== 0) throw new Error("Installation busy or flock unavailable. Retry after maintenance.");
   if (command === "session") {
-    if (process.argv[3] !== "--" || !process.argv[4]) throw new Error("session -- CLIENT [ARGS...]");
+    if (process.argv[client - 1] !== "--" || !process.argv[client]) throw new Error("session [--read-only] -- CLIENT [ARGS...]");
   }
 }
 const state = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
@@ -32,10 +35,18 @@ if (path.dirname(bundle) !== path.join(root, "bundles") || fs.realpathSync(file)
 if (command === "session") {
   const home = path.resolve(root, "../../..");
   if (fs.realpathSync(require("node:os").homedir()) !== home) throw new Error("Session HOME differs from installation");
-  const check = require("node:child_process").spawnSync(process.execPath, [file, "runtime-status", "--home", home], {encoding:"utf8",timeout:10000});
+  const check = spawnSync(process.execPath, [file, "runtime-status", "--home", home], {encoding:"utf8",timeout:10000});
   if (check.status || !check.stdout || JSON.parse(check.stdout).status !== "configured") throw new Error("Session paused. Check runtime-status and resume setup.");
-  const result = require("node:child_process").spawnSync(process.argv[4], process.argv.slice(5), {stdio:["inherit","inherit","inherit",fd]});
+  const result = spawnSync(process.argv[client], process.argv.slice(client + 1), {stdio:["inherit","inherit","inherit",fd]});
+  fs.closeSync(fd);
   process.exitCode = result.status ?? 1;
+  if (result.status === 0 && !readOnly && state.supervised && state.bindingsHash && JSON.parse(check.stdout).automaticMaintenance === true) {
+    try {
+      if (require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== active.runnerHash) throw new Error("runner changed");
+      const job = spawnSync(process.execPath, [file, "use", "--home", home, "--after-session", state.bindingsHash], {encoding:"utf8"});
+      if (job.status !== 0) console.error("Maintenance deferred:", job.stderr || job.stdout || job.error);
+    } catch (error) { console.error("Maintenance deferred:", error.message); }
+  }
 } else require(file);
 `;
 

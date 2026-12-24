@@ -28,7 +28,7 @@ function fixture(t: TestContext) {
   return { home, root, entry, current, env, call, setup };
 }
 
-function publish(home: string, next: boolean) {
+function publish(home: string, next: boolean, defect?: "missing" | "mode") {
   const revision = "d".repeat(40);
   const files: Record<string, Buffer> = {};
   const tree = [];
@@ -37,13 +37,13 @@ function publish(home: string, next: boolean) {
   for (const file of ["package.json", ...["skills", "managed"].flatMap(dir =>
     fs.readdirSync(path.join(PACKAGE_ROOT, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
     const source = path.join(PACKAGE_ROOT, file);
-    if (!fs.statSync(source).isFile()) continue;
+    if (!fs.statSync(source).isFile() || (defect === "missing" && file.endsWith("/synchronization.md"))) continue;
     let bytes = fs.readFileSync(source);
     if (next && file === "package.json") bytes = Buffer.from(JSON.stringify({ ...pkg, version }));
     if (next && file.endsWith("SKILL.md")) bytes = Buffer.from(bytes + "\nSynthetic next generation");
     if (next && file.endsWith(".cjs")) bytes = Buffer.from(bytes.toString().replace("Start locally with", "New routing. Start locally with"));
     files[`knowledge-loom-${revision}/${file}`] = bytes;
-    tree.push({ path: file, type: "blob", mode: file.endsWith(".mjs") ? "100755" : "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") });
+    tree.push({ path: file, type: "blob", mode: defect !== "mode" && file.endsWith(".mjs") ? "100755" : "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") });
   }
   fs.writeFileSync(path.join(home, "candidate.zip"), zipSync(files));
   const stub = path.join(home, "fetch.cjs");
@@ -246,9 +246,28 @@ test("registration drift and disabled clients pause before transport, explicit s
   }
   const config = JSON.parse(original);
   config.hooks.PreToolUse.push(config.hooks.PreToolUse[0]);
-  fs.writeFileSync(settings, JSON.stringify(config).replace(process.execPath, "/old/node"));
+  fs.writeFileSync(settings, JSON.stringify(config));
   setup("--supervised", "--migrate");
   assert.equal(fs.readFileSync(settings, "utf8"), original);
+});
+
+test("explicit migration reconciles a recorded Node path and its duplicate hook", t => {
+  const { home, setup, env } = fixture(t);
+  const previous = path.join(home, "old-node");
+  fs.copyFileSync(process.execPath, previous, fs.constants.COPYFILE_FICLONE);
+  const install = spawnSync(previous, [runner, "setup", "--source", PACKAGE_ROOT, "--apply"], { cwd: home, env, encoding: "utf8" });
+  assert.equal(install.status, 0, install.stderr);
+  const settings = path.join(home, ".claude/settings.json");
+  const config = JSON.parse(fs.readFileSync(settings, "utf8"));
+  assert.ok(config.hooks.SessionStart[0].hooks[0].command.includes(previous));
+  config.hooks.SessionStart.push(config.hooks.SessionStart[0]);
+  fs.writeFileSync(settings, JSON.stringify(config));
+  fs.unlinkSync(previous);
+  setup("--migrate");
+  const updated = JSON.parse(fs.readFileSync(settings, "utf8"));
+  assert.equal(updated.hooks.SessionStart.length, 1);
+  assert.ok(updated.hooks.SessionStart[0].hooks[0].command.includes(process.execPath));
+  assert.ok(!fs.readFileSync(path.join(home, ".claude/CLAUDE.md"), "utf8").includes(previous));
 });
 
 test("same layout with incompatible interface never runs candidate code", async t => {
@@ -319,4 +338,142 @@ test("a changed archive cannot run or become current even with matching version 
   assert.match(result.stdout, /integrity mismatch: managed\/maintenance.cjs/);
   assert.equal(current(), old);
   assert.equal(JSON.parse(call(entry, "status").stdout).installedVersion, JSON.parse(fs.readFileSync(path.join(old, "package.json"), "utf8")).version);
+});
+
+for (const defect of ["missing", "mode"] as const) test("reject coherent ZIP and Git tree with " + defect + " defect", t => {
+  const { setup, entry, call, current, home } = fixture(t);
+  setup("--supervised");
+  const old = current();
+  const result = call("-r", publish(home, true, defect), entry, "use");
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, defect === "mode" ? /mode/ : /synchronization/);
+  assert.equal(current(), old);
+});
+
+test("reject custom wrappers even on explicit migration", t => {
+  const { setup, home, call } = fixture(t);
+  setup();
+  for (const name of ["settings.json", "CLAUDE.md"]) {
+    const file = path.join(home, ".claude", name);
+    const original = fs.readFileSync(file, "utf8");
+    const edit = original.replace(process.execPath, "/opt/custom-wrapper");
+    fs.writeFileSync(file, edit);
+    assert.equal(call(runner, "setup", "--apply", "--source", PACKAGE_ROOT, "--migrate").status, 1);
+    assert.equal(fs.readFileSync(file, "utf8"), edit);
+    fs.writeFileSync(file, original);
+  }
+});
+
+test("a second Claude plugin owner blocks activation and session entry", t => {
+  const { setup, entry, call, current, home, env } = fixture(t);
+  setup();
+  const old = current();
+  const stub = publish(home, true);
+  assert.equal(JSON.parse(call("-r", stub, entry, "use").stdout).status, "prepared");
+  setup("--supervised");
+  const file = path.join(home, ".claude/settings.json");
+  const edit = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), enabledPlugins: { "knowledge-loom@local": true } }, null, 2) + "\n";
+  fs.writeFileSync(file, edit);
+  assert.equal(call(entry, "runtime-status").status, 1);
+  assert.equal(spawnSync(process.execPath, [entry, "session", "--", process.execPath, "-v"], { cwd: home, env }).status, 1);
+  assert.equal(call("-r", stub, entry, "use").status, 1);
+  assert.equal(current(), old);
+  assert.equal(fs.readFileSync(file, "utf8"), edit);
+});
+
+test("disabled dotted and inline Codex settings prevent registration", t => {
+  const { home, call } = fixture(t);
+  fs.mkdirSync(path.join(home, ".codex"));
+  for (const line of ["features.hooks = false", 'features . "hooks" = false', "features = { hooks = false }"]) {
+    fs.writeFileSync(path.join(home, ".codex/config.toml"), line);
+    assert.match(call(runner, "setup", "--source", PACKAGE_ROOT, "--apply").stderr, /disabled/);
+  }
+});
+
+test("check a changed working directory at observation and hook delivery", async t => {
+  const { home, setup } = fixture(t);
+  setup();
+  const cwd = path.join(home, "project");
+  fs.mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, ".claude/settings.local.json"), "{}");
+  const args = ["--home", home, "--runtime", "claude"];
+  await assert.rejects(runRuntime("route", [...args, "--operation", "read-only"], { cwd }), /override/);
+  for (const hook_event_name of ["SessionStart", "UserPromptSubmit"]) {
+    await assert.rejects(runRuntime("hook", args, { cwd: home, hookInput: { cwd, hook_event_name } }), /override/);
+  }
+  const result = await runRuntime("hook", args, { cwd: home, hookInput: { cwd, hook_event_name: "PreToolUse", tool_name: "Skill", tool_input: { skill: SKILLS[0] } } });
+  assert.match(JSON.stringify(result), /"permissionDecision":"deny"/);
+});
+
+test("only opted-in successful sessions trigger maintenance, with offline backoff and revocation", t => {
+  const { setup, home, call, entry, current, env, root } = fixture(t);
+  assert.match(call(runner, "setup", "--auto-maintain").stderr, /requires --supervised/);
+  setup("--supervised");
+  const old = current();
+  const stub = publish(home, true);
+  const trace = path.join(home, "requests");
+  const session = (code: string, ...flags: string[]) => spawnSync(process.execPath, [entry, "session", ...flags, "--", process.execPath, "-e", code], {
+    env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, encoding: "utf8",
+  });
+  assert.equal(session("").status, 0);
+  assert.equal(fs.existsSync(trace), false);
+  setup("--supervised", "--auto-maintain");
+  const receipt = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).bindingsHash;
+  const snapshot = () => fs.readdirSync(root, { recursive: true, encoding: "utf8" }).map(file => [file, fs.lstatSync(path.join(root, file), { bigint: true }).ctimeNs]);
+  const before = snapshot();
+  assert.equal(session("", "--read-only").status, 0);
+  assert.equal(session("process.exit(23)").status, 23);
+  assert.equal(session("process.kill(process.pid, 'SIGTERM')").status, 1);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(fs.existsSync(trace), false);
+  setup("--supervised");
+  assert.equal(session("").status, 0);
+  assert.match(call("-r", stub, path.join(old, "managed/maintenance.cjs"), "use", "--after-session", receipt).stderr, /authorization changed/);
+  assert.equal(fs.existsSync(trace), false);
+  setup("--supervised", "--auto-maintain");
+  fs.appendFileSync(stub, '\nglobal.fetch=()=>{fs.appendFileSync(__dirname+"/requests","x");throw Error("offline")};');
+  const result = session("console.log('client')");
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "client\n");
+  assert.match(result.stderr, /offline/);
+  assert.match(session("").stderr, /backoff/);
+  assert.equal(fs.readFileSync(trace, "utf8"), "x");
+  assert.equal(current(), old);
+});
+
+test("a reader admitted during automatic discovery defers switching until the last successful exit", async t => {
+  const { setup, home, entry, current, env, call } = fixture(t);
+  setup("--supervised", "--auto-maintain");
+  const old = current();
+  const stub = publish(home, true);
+  fs.appendFileSync(stub, `
+const transport=global.fetch;
+global.fetch=async url=>{
+  fs.writeFileSync(__dirname+"/started","");
+  const deadline=Date.now()+15000;
+  while(!fs.existsSync(__dirname+"/continue") && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,20));
+  return transport(url);
+};`);
+  const start = (script: string) => spawn(process.execPath, [entry, "session", "--", process.execPath, "-e", script], {
+    env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home,
+  });
+  const first = once(start("").on("error", assert.fail), "close");
+  const deadline = Date.now() + 15000;
+  while (!fs.existsSync(path.join(home, "started"))) {
+    assert.ok(Date.now() < deadline, "no discovery after session exit");
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const reader = start("console.log('ready');process.stdin.resume()");
+  t.after(() => { reader.stdin.end(); });
+  const done = once(reader, "close");
+  await Promise.race([once(reader.stdout, "data"), done.then(() => assert.fail("reader failed to enter"))]);
+  fs.writeFileSync(path.join(home, "continue"), "");
+  assert.equal((await first)[0], 0);
+  assert.equal(current(), old);
+  assert.equal(JSON.parse(call(entry, "status").stdout).preparedVersion, "9.0.0");
+  reader.stdin.end();
+  assert.equal((await done)[0], 0);
+  assert.notEqual(current(), old);
+  assert.equal(JSON.parse(call(entry, "status").stdout).installedVersion, "9.0.0");
+  assert.equal(fs.readFileSync(path.join(home, "requests"), "utf8").trim().split("\n").length, 5);
 });

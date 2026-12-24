@@ -300,7 +300,7 @@ test("public use downloads a published GitHub release by its resolved immutable 
     if (url.endsWith(`git/commits/${revision}`)) return Response.json({ sha: revision, tree: { sha: revision } });
     if (url.endsWith(`git/trees/${revision}?recursive=1`)) return Response.json({ sha: revision, truncated: false, tree: Object.entries(files).map(([name, value]) => {
       const bytes = value as Buffer;
-      return { path: name.slice(prefix.length), type: "blob", mode: "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") };
+      return { path: name.slice(prefix.length), type: "blob", mode: name.endsWith(".mjs") ? "100755" : "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") };
     }) });
     if (url === `https://codeload.github.com/magickaichen/knowledge-loom/zip/${revision}`) return new Response(new Uint8Array(archive));
     throw new Error(`unexpected URL: ${url}`);
