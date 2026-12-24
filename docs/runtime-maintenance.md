@@ -84,7 +84,7 @@ still fetch, fast-forward or push without review, even when its release check fa
 `configured` status describes the old routing files. A failed update does not disable them.
 Standalone installations without a maintenance owner can replace each selected skill directly.
 
-For a managed installation use a trusted 0.10.2 executable and the matching **old** source.
+For a managed installation use a trusted 0.11.0 executable and the matching **old** source.
 Work outside any vault. Preview changes to both runtimes, then apply only the reviewed setup.
 Use the duplicate migration procedure above if needed.
 
@@ -98,7 +98,7 @@ node "$owner" runtime-status
 
 Setup replaces the executable and routing blocks but preserves the adopted skills. Check
 for `configured`. Only with separate permission to update, run `node "$owner" use` and
-repeat `node "$owner" runtime-status`. Require installed version 0.10.2 and verify both
+repeat `node "$owner" runtime-status`. Require installed version 0.11.0 and verify both
 clients' canonical skill paths. In fresh sessions try the default project route and a
 governed operation on a synthetic vault before resuming work. Keep jobs paused until then.
 
@@ -106,16 +106,21 @@ The old updater rejects the new package before activation. A missing legacy
 `references/contract-schema.md` during staging is expected for this transition. Do not
 copy the file back, replace managed links or run an old setup over the new owner.
 After setup, wait for `recovery.retryAt` on backoff or the next due check on `not-due`.
-An explicitly authorized `use --pin 0.10.2` schedules a check and changes persistent policy.
+An explicitly authorized `use --pin 0.11.0` schedules a check and changes persistent policy.
 Restore the intended pin only with approval. A rollback to old skills leaves the new owner
 in place. Keep work paused because old runners cannot issue evidence. Repair incomplete
 configuration by repeating preview and setup with the trusted executable. Never assume a
-failed or interrupted install has stopped old sessions.
+failed or interrupted install has stopped old sessions. Restoring the old executable
+also restores its ungoverned transfer behavior. If you must roll back, preserve uncommitted
+work and configuration backups, stop automated callers and restrict access to explicit
+local reads until the new setup and verification succeed again.
 
 ## Migrate access and sync scripts
 
 On a selected vault, old plain `access` and `sync` calls that exited 0 now exit 2 without
-matching governance evidence. Keep `--status` for local observation. A route with no operation
+matching governance evidence. This includes `--json`. A governance refusal writes a
+diagnostic to stderr and leaves stdout empty. Check the exit status before decoding JSON.
+Stop scheduled jobs on failure and report the diagnostic. Keep `--status` for local observation. A route with no operation
 also stays local. Never turn a rejected mutation into a reported success by querying status.
 
 Resolve once and use absolute paths. After reviewing the contract, all instruction roots and

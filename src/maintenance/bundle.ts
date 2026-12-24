@@ -35,7 +35,7 @@ export function validateBundle(root: string): string {
       const legacy = "references/contract-schema.md";
       const governed = "references/governed/contract-schema.md";
       const hasLegacy = fs.existsSync(path.join(skill, legacy));
-      if (hasLegacy && (compareVersions(manifest.version, "0.10.2") >= 0 || fs.existsSync(path.join(skill, governed)))) {
+      if (hasLegacy && (compareVersions(manifest.version, "0.11.0") >= 0 || fs.existsSync(path.join(skill, governed)))) {
         throw new Error("incompatible legacy contract schema layout");
       }
       requiredFiles.push(hasLegacy ? legacy : governed);

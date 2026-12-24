@@ -1,16 +1,25 @@
 # Changelog
 
-## v0.10.2
+## v0.11.0
+
+### Breaking changes
+
+- Scripts calling `access --json` or `sync --json` on a selected vault must check
+  the exit status before parsing stdout. Missing or stale governance now exits 2
+  with a diagnostic on stderr and no JSON result. Use `--status` only for local
+  observation. [Migrate scripts](docs/runtime-maintenance.md#migrate-access-and-sync-scripts)
+  before re-enabling jobs.
 
 - Stop old clients before upgrading. The 0.10.1 updater rejects the new bundle layout
   but can still synchronize under its old rules. Run the new setup before updating
   managed skills. Keep jobs paused until both clients pass the migration checks.
 
 - Recheck governance under lock and pause when installation or advisory state is uncertain.
-  Selected-vault access and sync now exit 2 without matching evidence. [Migrate scripts](docs/runtime-maintenance.md#migrate-access-and-sync-scripts)
-  before retrying. Bind evidence to Git destinations, branch and requested action.
+  Bind evidence to Git destinations, branch and requested action.
 - Honor the registry environment override in both clients and reject focus paths used as
   instruction roots before reading their content.
+
+### Vault selection and activation
 
 - Reject ambiguous bare selectors and mismatched registered identities. Use `resolve --id ID`
   for an ID or an absolute path for a directory.

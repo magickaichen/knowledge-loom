@@ -391,14 +391,17 @@ test("a queued route rejects a concurrent installation and pauses on unresolved 
   const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
   const home = fs.realpathSync(temporaryDirectory(t));
   const cwd = copyFixture("single-proactive", path.join(home, "vault"));
-  cli(home, "setup", "--source", PACKAGE_ROOT, "--apply");
+  const { copyBundle } = await import("../src/maintenance/bundle.ts");
+  const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")) as { version: string };
+  const source = copyReleaseFixture(path.join(home, "source"), "0.10.1");
+  cli(home, "setup", "--source", source, "--apply");
   const args = routed(home, cwd);
   let start!: () => void, finish!: () => void;
   const started = new Promise<void>(resolve => { start = resolve; });
   const hold = new Promise<void>(resolve => { finish = resolve; });
   const ports = { cwd, releases: {
-    async list() { start(); await hold; return [{ version: "0.10.3", published: true, prerelease: false, revision: "a".repeat(40) }]; },
-    async stage(_: unknown, target: string) { copyReleaseFixture(target, "0.10.3"); },
+    async list() { start(); await hold; return [{ version, published: true, prerelease: false, revision: "a".repeat(40) }]; },
+    async stage(_: unknown, target: string) { copyBundle(PACKAGE_ROOT, target); },
   } };
   const owner = maintain({ command: "use", home }, ports);
   await started;

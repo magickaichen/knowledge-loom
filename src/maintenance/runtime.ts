@@ -41,7 +41,7 @@ Repeat the route once with that operation, --selector CANONICAL_ROOT, the same a
 --session and --governed EVIDENCE. Renew on retries. Stop on unsupported commands or stale evidence.
 For audits, standalone probes/resolution and explicit read-only requests, append --operation read-only
 to each applicable route below from the first call through activation and every retry.
-Use access --status only. Before audit, verify the installed runner is v0.10.2 or later.
+Use access --status only. Before audit, verify the installed runner is v0.11.0 or later.
 Keep advisory decisions in memory for local reads. Pause affected work. Never retry with plain access,
 run sync, update, repair or write state during this operation. If unsupported, stop before access.
 Before each actual Knowledge Loom skill invocation (including standalone init/audit/focus), run:

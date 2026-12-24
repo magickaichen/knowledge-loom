@@ -11,7 +11,7 @@ filesystem; unsupported cases preserve the original installation and stop.
 
 [Replace the external owner first](runtime-maintenance.md#upgrade-from-0101). Repeating
 bootstrap on a managed installation leaves its original executable in place. Starting with
-0.10.2, init and audit ship the contract schema under `references/governed/`. Keep the
+0.11.0, init and audit ship the contract schema under `references/governed/`. Keep the
 legacy path absent from release archives. The published 0.10.1 owner validates that path
 before switching its pointer and cannot safely activate governed skills. It may leave a
 failed staging directory on each retry. Pause old callers before upgrading.
