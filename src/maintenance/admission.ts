@@ -14,3 +14,20 @@ export function admitWriter(root: string): number | undefined {
   if (lock.status !== 75) throw new Error("session admission unavailable; check POSIX flock and Python 3");
   return undefined;
 }
+
+// A process snapshot can veto activation. It cannot exclude late readers.
+// Native activation also needs identical discovery files and writer admission.
+export function nativeIdle(): boolean {
+  const result = spawnSync("/bin/ps", ["-axww", "-o", "pid=,comm=,args="], {
+    encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.status !== 0 || result.stderr || !result.stdout.trim()) return false;
+  let self = false;
+  for (const line of result.stdout.trim().split("\n")) {
+    const row = /^\s*(\d+)\s+(.+)$/.exec(line);
+    if (!row) return false;
+    if (Number(row[1]) === process.pid) { self = true; continue; }
+    if (/(?:^|[\s/])(?:orca|chatgpt|codex|claude)(?:[.\s/-]|$)|app-server|chrome-native-host|native-messaging-host/i.test(row[2]!)) return false;
+  }
+  return self;
+}

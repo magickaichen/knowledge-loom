@@ -17,6 +17,32 @@ of the current release without registering clients. It preserves original direct
 links under `backups/` and leaves installer bookkeeping intact. Repeat bootstrap to finish
 interrupted adoption. Complete runtime setup before enabling supervised activation.
 
+## Native patch maintenance
+
+Choose `setup --native-maintain` during preview and apply only if you authorize
+SessionStart to launch a separate release job. The installer waits for a quiet
+window. Use a terminal independent of the clients. No login item or service is installed.
+Omit the flag on a subsequent setup to revoke under the installation writer lock.
+An activation that already owns that lock can finish first. Verify revocation with
+`runtime-status` and check that `nativeMaintenance` is false.
+
+A delivered SessionStart starts a finite job when a check is due or work is prepared.
+The job can download while clients run. It retries busy admission every 15 seconds
+for up to 240 retries. After timeout, host termination or reboot, the next delivered
+SessionStart retries. Without hook delivery there is no automatic wakeup. A locked-down
+host, continuously resident client or unavailable process inventory can defer activation
+indefinitely. Review `status` for prepared and failed releases. No session needs to
+start through a wrapper. Read-only routes never launch the job.
+
+The process inventory vetoes known clients, including Orca, ChatGPT, app servers,
+Claude and Chrome native hosts. It cannot exclude late readers. Native activation
+therefore requires the same release series, identical skill trees, matching directory
+permissions, the stable launcher and compatible interface, and exclusive reader admission.
+Use the canonical generation returned by the route for the entire operation, including
+dependencies. Old generations remain on disk. Resolving `current` twice can mix versions.
+Consumers that bypass admission and re-resolve paths are outside this contract.
+Changed skills or interfaces require explicit migration.
+
 ## Authorize a maintenance window
 
 Only enable `--supervised` if every client, job and resumed session starts through the
@@ -65,7 +91,7 @@ activation must retry. This is cooperative admission. A command run outside the 
 cannot establish that other clients are idle.
 
 - `prepared` means a candidate is on disk. Close active clients. A successful opted-in exit retries activation.
-  Without supervised approval, the job keeps the old installation active.
+  Without either maintenance grant, the old installation remains active.
 - `updated` means the pointer, adopted paths, runner, skills and registered configuration
   passed local readback. Runtime loading and trust are still unverified.
 - `busy` means another writer owns maintenance. Retry after it exits.
@@ -103,7 +129,7 @@ installation, including the older bundles, on failure. Do not reset the pointer 
 Process interruptions are tested. Power loss, network filesystems and filesystem corruption
 are outside the tested recovery model.
 
-`status`, `runtime-status`, read-only routes and hooks never perform release recovery
+`status`, `runtime-status`, read-only routes and explicitly read-only hooks never perform release recovery
 or network checks. They may refuse incomplete state. Advisories match the installed
 version and any explicitly known loaded version. Assess them under the
 [runtime rules](runtime-maintenance.md#status-recovery-and-boundaries) before vault mutation.
