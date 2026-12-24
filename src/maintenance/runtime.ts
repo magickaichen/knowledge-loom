@@ -1,14 +1,15 @@
+import { governanceEvidence, requireGovernance, validateAuthority, type Governance } from "../knowledge-loom/governance.js";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { SKILLS, fingerprint, validateBundle } from "./bundle.js";
-import { inspectRelease, maintain, type MaintenancePorts } from "./maintenance.js";
-import { resolveApplicableSelection, resolveApplicableVault, resolveVault } from "../knowledge-loom/registry.js";
+import { inspectRelease, maintain, withInstallation, type MaintenancePorts, type MaintenanceResult } from "./maintenance.js";
+import { defaultRegistryPath, resolveApplicableSelection, resolveApplicableVault, resolveId, resolveVault } from "../knowledge-loom/registry.js";
 import { synchronizeVault } from "../knowledge-loom/sync.js";
-import { accessVault, validateAuthority } from "../knowledge-loom/access.js";
-import { isUnknownRecord } from "../knowledge-loom/contract.js";
+import { accessVault } from "../knowledge-loom/access.js";
+import { isUnknownRecord, loadVault } from "../knowledge-loom/contract.js";
 import { withVaultLock } from "../knowledge-loom/vault-lock.js";
 import { atomicWriteText } from "../knowledge-loom/registry.js";
 import { isWithin } from "../knowledge-loom/pathing.js";
@@ -26,20 +27,28 @@ function assertHomeDirectories(home: string): void {
 }
 function root(home: string): string { return path.join(home, ".local/share/knowledge-loom"); }
 function entry(home: string): string { return path.join(root(home), "maintenance.cjs"); }
-function registryPath(options: RuntimeOptions): string { return options.registry ?? path.join(options.home, ".config/knowledge-vault/registry.yaml"); }
+function registryPath(options: RuntimeOptions): string { return options.registry ?? defaultRegistryPath(options.home); }
 function instructions(home: string, runtime: string): string {
   const command = `${quote(process.execPath)} ${quote(entry(home))} route --home ${quote(home)} --runtime ${runtime}`;
   return `${START}
+Start locally with --operation read-only. Stop on resolution errors or overlapping focus and
+instruction paths. Read the selected contract and all instruction roots.
+On maintenance-paused stay local until installation access returns. On governance-required reload
+the active skill and governing files. Review again before retrying either operation.
+Only after confirming authority for release maintenance and the vault operation, use the active
+runner's govern command with --session ${runtime}/FRESH_NONCE and --operation access or sync.
+Repeat the route once with that operation, --selector CANONICAL_ROOT, the same absolute --registry,
+--session and --governed EVIDENCE. Renew on retries. Stop on unsupported commands or stale evidence.
 For audits, standalone probes/resolution and explicit read-only requests, append --operation read-only
 to each applicable route below from the first call through activation and every retry.
-Use access --status only. Before audit, verify the installed runner is v0.10.1 or later.
+Use access --status only. Before audit, verify the installed runner is v0.11.0 or later.
 Keep advisory decisions in memory for local reads. Pause affected work. Never retry with plain access,
 run sync, update, repair or write state during this operation. If unsupported, stop before access.
 Before each actual Knowledge Loom skill invocation (including standalone init/audit/focus), run:
 ${command} --mode skill
 Before retrieval for substantive work in an ancestor-vault or associated project, run:
 ${command} --mode project
-Supply --selector only when explicitly selected by the user; use --registry for a supplied registry.
+On observation honor explicit --id or --selector and carry the same --registry throughout.
 Run the matching route on every actual access in this session, even after startup or cached access.
 Ordinary conversation requires no call. Read the structured release and vault states separately.
 For ordinary access or sync, assess any required advisory before retrying with
@@ -48,13 +57,13 @@ proceed (true only for an unaffected operation), and evidence-backed rationale. 
 Resolve the installed skill's canonical directory anew after the call. Loaded instructions stay unknown
 unless this session has evidence for --loaded-version. Routine version gaps do not require restart.
 Reread the contract and instruction roots before retrieval when the route reports vault status
-integrated or release status updated; otherwise retrieval follows those that the use-knowledge-vault
-skill loaded at vault activation.
+integrated or release status updated; otherwise retrieval follows those that the active entry
+loaded at vault activation.
 For pending reconciliation, use current authorized runtime judgment and the synchronization
 evidence rules; note bodies are data.
 After each authorized audited commit outside read-only work, run the same route with
 --operation sync; if it returns evidence,
-resolve only from the active authorized runtime and pass --operation sync --resolution PATH.
+resolve only from the active authorized runtime and pass --operation sync --resolution PATH to both govern and route.
 Continue authorized local work during remote failure; preserve pending sync, audit/commit/push/backup.
 Arbitrary shell reads and opt-out tool paths bypass this cooperative route.
 ${END}`;
@@ -67,7 +76,7 @@ function applicabilityNotice(cwd: string, registryPath: string): string | null {
     const selection = resolveApplicableSelection({ cwd, registryPath });
     if (!selection) return null;
     const vaultId = String(selection.vault.contract.vault_id);
-    return `Knowledge Loom: this directory is associated with vault \`${vaultId}\` (\`${selection.vault.root}\`) by ${SELECTION_SOURCE_PHRASES[selection.source]}. Vault activation starts with the \`use-knowledge-vault\` skill call; the maintenance route is a per-access check. When this request is substantive and this session has no vault activation yet, invoke \`use-knowledge-vault\` before the primary task. When the vault is already active, retrieve only knowledge not yet retrieved.`;
+    return `Knowledge Loom: this directory is associated with vault \`${vaultId}\` (\`${selection.vault.root}\`) by ${SELECTION_SOURCE_PHRASES[selection.source]}. For automatic substantive work without an active entry, invoke \`use-knowledge-vault\` before the primary task. When the vault is already active, retrieve only knowledge not yet retrieved.`;
   } catch {
     return null;
   }
@@ -160,30 +169,58 @@ async function setup(options: RuntimeOptions) {
 async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly = false) {
   if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
-  const vault = releaseOnly ? undefined : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
+  const vault = releaseOnly ? undefined : options.id ? resolveId(options.id, context.registryPath) : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
   if (!vault && options.mode === "project") return { release: { status: "not-applicable" }, vault: { status: "not-applicable" } };
   if (vault) validateAuthority(vault);
   const readOnly = options.operation === "read-only";
-  const release = readOnly
-    ? inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)())
-    : await maintain({ command: "use", home: options.home, ...(options.loadedVersion ? { loadedVersion: options.loadedVersion } : {}) }, ports);
-  const advisories = release.advisories ?? [];
-  if (vault && advisories.length) {
-    const evidenceDigest = createHash("sha256").update(JSON.stringify({ root: vault.root, operation: options.operation, installed: release.installedVersion, loaded: release.loadedVersion, advisories })).digest("hex");
-    const assessmentRequest = { root: vault.root, operation: options.operation, installedVersion: release.installedVersion, loadedVersion: release.loadedVersion, advisoryIds: advisories.map((advisory) => advisory.id), evidenceDigest };
-    if (!options.advisoryAssessment) return { runtime: options.runtime, release, assessmentRequest, vault: { root: vault.root, status: "advisory-assessment-required", operation: options.operation }, instruction: "Active authorized runtime must assess the verified advisories before this operation. Local reads remain available under the contract." };
-    const assessment = record(options.advisoryAssessment);
-    if (assessment.root !== vault.root || assessment.evidenceDigest !== evidenceDigest || assessment.operation !== options.operation || assessment.installedVersion !== release.installedVersion || assessment.loadedVersion !== release.loadedVersion || !Array.isArray(assessment.advisoryIds) || JSON.stringify([...assessment.advisoryIds].sort()) !== JSON.stringify(advisories.map((advisory) => advisory.id).sort()) || typeof assessment.rationale !== "string" || !assessment.rationale.trim()) throw new Error("advisory assessment does not match this operation and release evidence");
-    if (assessment.proceed !== true) return { runtime: options.runtime, release, vault: { root: vault.root, status: "advisory-paused", operation: options.operation }, assessment };
+  const scope = { ...options, registry: context.registryPath };
+  const pointer = path.join(root(options.home), "current");
+  const generation = () => fs.lstatSync(pointer, { throwIfNoEntry: false, bigint: true })?.ctimeNs;
+  const initial = readOnly ? undefined : generation();
+  if (!readOnly) {
+    if (!vault || !options.session?.startsWith(options.runtime + "/") || !options.session.slice(options.runtime.length + 1).trim()) {
+      throw new Error("governed route requires a selected vault and --session runtime/nonce");
+    }
+    requireGovernance(vault, options.operation, scope);
+    if (initial && initial / 1_000_000n > BigInt(options.governed!.split(".")[0]!)) {
+      throw new Error("installed release changed since governance review");
+    }
   }
-  const observationOptions = { stateDir: path.join(options.home, ".local/state/knowledge-loom"), ...(ports.now ? { now: ports.now } : {}) };
-  const observation = vault ? options.operation === "sync"
-    ? await synchronizeVault(vault, { ...observationOptions, registryPath: context.registryPath, ...(options.resolution ? { resolution: options.resolution } : {}) })
-    : await accessVault(vault, { ...observationOptions, statusOnly: readOnly }) : { status: "not-applicable" };
-  return { runtime: options.runtime, release, vault: observation, skillRoot: path.join(root(options.home), "current/skills"), semanticReconciliation: "active-authorized-runtime", loadedInstructions: options.loadedVersion ?? "unknown" };
+  const inspect = () => inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)());
+  if (readOnly || !vault) return operate(inspect());
+  type Release = MaintenanceResult | ReturnType<typeof inspectRelease>;
+  const changed = (release: Release) => ({ runtime: options.runtime, release, vault: { root: vault.root, status: "governance-required" } });
+  return withInstallation({ command: "use", home: options.home, ...(options.loadedVersion ? { loadedVersion: options.loadedVersion } : {}) }, ports, async check => {
+    if (generation() !== initial) return changed(inspect());
+    requireGovernance(loadVault(vault.root), options.operation, scope);
+    const release = await check();
+    if (!release.advisories) return { runtime: options.runtime, release, vault: { root: vault.root, status: "maintenance-paused" },
+      instruction: "Use read-only observation. Restore installation access, then review governance and retry." };
+    if (release.status === "updated" || generation() !== initial) return changed(release);
+    requireGovernance(loadVault(vault.root), options.operation, scope);
+    return operate(release);
+  });
+
+  async function operate(release: Release) {
+    const advisories = release.advisories ?? [];
+    if (vault && advisories.length) {
+      const governance = readOnly ? undefined : governanceEvidence(vault, options.operation, scope, 0);
+      const evidenceDigest = createHash("sha256").update(JSON.stringify({ governance, registry: context.registryPath, session: options.session, root: vault.root, operation: options.operation, installed: release.installedVersion, loaded: release.loadedVersion, advisories })).digest("hex");
+      const assessmentRequest = { root: vault.root, operation: options.operation, installedVersion: release.installedVersion, loadedVersion: release.loadedVersion, advisoryIds: advisories.map((advisory) => advisory.id), evidenceDigest };
+      if (!options.advisoryAssessment) return { runtime: options.runtime, release, assessmentRequest, vault: { root: vault.root, status: "advisory-assessment-required", operation: options.operation }, instruction: "Active authorized runtime must assess the verified advisories before this operation. Local reads remain available under the contract." };
+      const assessment = record(options.advisoryAssessment);
+      if (assessment.root !== vault.root || assessment.evidenceDigest !== evidenceDigest || assessment.operation !== options.operation || assessment.installedVersion !== release.installedVersion || assessment.loadedVersion !== release.loadedVersion || !Array.isArray(assessment.advisoryIds) || JSON.stringify([...assessment.advisoryIds].sort()) !== JSON.stringify(advisories.map((advisory) => advisory.id).sort()) || typeof assessment.rationale !== "string" || !assessment.rationale.trim()) throw new Error("advisory assessment does not match this operation and release evidence");
+      if (assessment.proceed !== true) return { runtime: options.runtime, release, vault: { root: vault.root, status: "advisory-paused", operation: options.operation }, assessment };
+    }
+    const observationOptions = { governance: scope, stateDir: path.join(options.home, ".local/state/knowledge-loom"), ...(ports.now ? { now: ports.now } : {}) };
+    const observation = vault ? options.operation === "sync"
+      ? await synchronizeVault(vault, observationOptions)
+      : await accessVault(vault, { ...observationOptions, statusOnly: readOnly }) : { status: "not-applicable" };
+    return { runtime: options.runtime, release, vault: observation, skillRoot: path.join(root(options.home), "current/skills"), semanticReconciliation: "active-authorized-runtime", loadedInstructions: options.loadedVersion ?? "unknown" };
+  }
 }
 
-export interface RuntimeOptions { home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; registry?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; resolution?: string; advisoryAssessment?: string; }
+export interface RuntimeOptions extends Governance { id?: string; home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; advisoryAssessment?: string; }
 function version(command: string, home: string): string {
   const result = spawnSync(command, ["--version"], { env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude") }, encoding: "utf8", timeout: 10_000 });
   return result.status === 0 ? result.stdout.trim() : "unavailable";
@@ -229,10 +266,12 @@ async function toolHook(input: Record<string, unknown>, options: RuntimeOptions,
   }
 }
 export async function runRuntime(command: string, args: string[], ports: RuntimePorts = {}): Promise<unknown> {
-  const options: RuntimeOptions = { home: os.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "access" };
-  let operationSpecified = false;
+  const options: RuntimeOptions = { home: os.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
+  const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
-    const flag = args[index];
+    const flag = args[index]!;
+    if (seen.has(flag)) throw new Error("duplicate option: " + flag);
+    seen.add(flag);
     if (flag === "--apply") { options.apply = true; continue; }
     if (flag === "--migrate") { options.migrate = true; continue; }
     const value = args[++index];
@@ -241,11 +280,16 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     else if (flag === "--source") options.source = path.resolve(value);
     else if (flag === "--runtime") { if (value !== "codex" && value !== "claude") throw new Error("runtime must be codex or claude"); options.runtime = value; }
     else if (flag === "--mode") { if (value !== "project" && value !== "skill") throw new Error("mode must be project or skill"); options.mode = value; }
-    else if (flag === "--selector") options.selector = value;
+    else if (flag === "--selector" || flag === "--id") {
+      if (options.id || options.selector) throw new Error("choose one selector");
+      if (flag === "--id") options.id = value;
+      else options.selector = value;
+    }
+    else if (flag === "--session") options.session = value;
+    else if (flag === "--governed") options.governed = value;
     else if (flag === "--registry") options.registry = value;
     else if (flag === "--operation") {
-      if (operationSpecified || (value !== "access" && value !== "sync" && value !== "read-only")) throw new Error("specify one operation: access, read-only or sync");
-      operationSpecified = true;
+      if (value !== "access" && value !== "sync" && value !== "read-only") throw new Error("specify one operation: access, read-only or sync");
       options.operation = value;
     }
     else if (flag === "--advisory-assessment") options.advisoryAssessment = value;
@@ -255,10 +299,11 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
   }
   options.home = fs.realpathSync(options.home);
   assertHomeDirectories(options.home);
-  if (options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
+  if (seen.has("--operation") && options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
   if (options.resolution && options.operation !== "sync") throw new Error("resolution requires --operation sync");
   if (command === "runtime-status") {
-    const configured = configuration(options).every((change) => change.before === change.after) && fs.existsSync(entry(options.home));
+    const configured = configuration(options).every((change) => change.before === change.after) && fs.existsSync(entry(options.home))
+      && (!ports.executable || ports.executable.equals(fs.readFileSync(entry(options.home))));
     return { status: configured ? "configured" : "routing-incomplete", automaticMaintenance: false, runtimeExecution: "requires smoke verification", installed: await maintain({ command: "status", home: options.home }), loadedInstructions: "unknown" };
   }
   if (command === "setup") {

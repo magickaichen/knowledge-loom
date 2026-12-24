@@ -1,3 +1,5 @@
+import { loadVault } from "../src/knowledge-loom/contract.ts";
+import { governanceEvidence } from "../src/knowledge-loom/governance.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,4 +37,15 @@ export function readJson<T>(relative: string): T {
 export function asRecord(value: unknown, description = "value"): UnknownRecord {
   if (!isUnknownRecord(value)) throw new Error(`${description} must be a mapping`);
   return value;
+}
+
+export function governed(root: string, operation = "access", registry?: string, runtime = "codex", resolution?: string): string[] {
+  const session = runtime + "/synthetic";
+  const evidence = governanceEvidence(loadVault(root), operation, { session, ...(registry ? { registry } : {}), ...(resolution ? { resolution } : {}) });
+  return ["--session", session, "--governed", evidence];
+}
+
+export function routed(home: string, root: string, runtime = "codex", operation = "access", resolution?: string): string[] {
+  return ["--home", home, "--runtime", runtime, "--operation", operation,
+    ...governed(root, operation, path.join(home, ".config/knowledge-vault/registry.yaml"), runtime, resolution)];
 }

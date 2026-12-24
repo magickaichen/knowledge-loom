@@ -15,16 +15,18 @@ read-only, stop and report incomplete coverage. Never report a skipped check as 
 ## Load authority and resolve scope
 
 Resolve this `SKILL.md` to its canonical path, following symlinks. Set `<skill-root>` to the
-directory containing that canonical file. Read `<skill-root>/references/contract-schema.md` and
+directory containing that canonical file. Read `<skill-root>/references/governed/contract-schema.md` and
 `<skill-root>/references/protocol.md` completely. From the active project directory, inspect
 `node "<skill-root>/scripts/knowledge-loom.mjs" resolve --help`, then run `resolve`, appending a
 selector only when one was supplied. Treat its returned canonical root as the only selected vault;
-any resolution error ends the audit before a vault is inspected.
+any resolution error ends the audit before a vault is inspected. Read the contract and every
+instruction root locally. Verify permission and offline behavior of Git and the configured checker
+before running it. Report incomplete coverage if trust cannot be established.
 
 ## Run one deterministic audit
 
 Use `node "<skill-root>/scripts/knowledge-loom.mjs" audit --help` as the command source, then audit
-the selected path or ID with that runner. Use `--json` only when another tool will consume the
+the canonical root with that runner. Use `--json` only when another tool will consume the
 result. Pass the same non-default registry path used during resolution. The runner performs the
 built-in checks and any read-only content checker declared by the contract and configured in the
 local registry. Treat its combined output and exit status as the source of truth; do not locate or

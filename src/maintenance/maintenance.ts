@@ -88,7 +88,7 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   }
   delete state.adopting;
 }
-export interface MaintenancePorts { releases?: ReleaseSource; now?: () => number; }
+export interface MaintenancePorts { executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
 const RELEASE_INTERVAL = 604_800_000;
 
 function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
@@ -116,14 +116,23 @@ export function inspectRelease(home: string, loadedVersion: string | undefined, 
   };
 }
 export async function maintain(options: MaintenanceOptions, ports: MaintenancePorts = {}): Promise<MaintenanceResult> {
+  return withInstallation(options, ports, check => check());
+}
+
+export async function withInstallation<T>(
+  options: MaintenanceOptions, ports: MaintenancePorts,
+  work: (check: () => Promise<MaintenanceResult>) => Promise<T>,
+): Promise<T> {
   const root = path.join(fs.realpathSync(options.home), ".local", "share", "knowledge-loom");
-  if (options.command !== "bootstrap" && !fs.existsSync(root)) return { status: "not-bootstrapped", installedVersion: "unknown", loadedVersion: options.loadedVersion ?? "unknown", entryPoint: path.join(root, "maintenance.cjs") };
+  const unavailable = (status: string) => work(async () => ({
+    status, installedVersion: "unknown", loadedVersion: options.loadedVersion ?? "unknown", entryPoint: path.join(root, "maintenance.cjs"),
+  }));
+  if (options.command !== "bootstrap" && !fs.existsSync(root)) return unavailable("not-bootstrapped");
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, "lock.git");
   if (!fs.existsSync(path.join(lock, "HEAD")) && spawnSync("git", ["init", "--bare", lock], { timeout: 10_000 }).status !== 0) throw new Error("cannot initialize installation lock");
-  const acquired = await withVaultLock(lock, async (trackWriter) => maintainLocked(options, ports, trackWriter), options.lockWaitMs ?? 2_000);
-  if (!acquired.acquired) return { status: "busy", installedVersion: "unknown", loadedVersion: options.loadedVersion ?? "unknown", entryPoint: path.join(root, "maintenance.cjs") };
-  return acquired.value;
+  const acquired = await withVaultLock(lock, trackWriter => work(() => maintainLocked(options, ports, trackWriter)), options.lockWaitMs ?? 2_000);
+  return acquired.acquired ? acquired.value : unavailable("busy");
 }
 async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePorts, trackWriter: TrackWriter): Promise<MaintenanceResult> {
   const root = path.join(fs.realpathSync(options.home), ".local", "share", "knowledge-loom");
@@ -161,6 +170,12 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     return { ...result("bootstrapped", version), installations: links };
   }
   if (!fs.existsSync(stateFile)) return result("not-bootstrapped", "unknown");
+  const verifyOwner = () => {
+    if (ports.executable && (!fs.existsSync(entryPoint) || !ports.executable.equals(fs.readFileSync(entryPoint)))) {
+      throw new Error("external maintenance owner differs; complete setup before updating skills");
+    }
+  };
+  if (options.command === "use") verifyOwner();
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
   let recovered = false;
   if (state.adopting) {
@@ -256,6 +271,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       const name = path.basename(link.target);
       if (!fs.lstatSync(link.target).isSymbolicLink() || fs.readlinkSync(link.target) !== path.join(root, "current", "skills", name) || fingerprint(link.target) !== state.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
     }
+    verifyOwner();
     state.pending = { advisories, bundle: staged, installedVersion: selected.version, installedRevision: selected.revision, fingerprints: Object.fromEntries(SKILLS.map((name) => [name, fingerprint(path.join(staged, "skills", name))])), lastCheck: (ports.now ?? Date.now)() };
     save(stateFile, state);
     const pointer = path.join(root, `current.${randomUUID()}`);

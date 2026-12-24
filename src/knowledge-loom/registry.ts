@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 
-import { CONTRACT_NAME, isUnknownRecord, loadVault } from "./contract.js";
+import { CONTRACT_NAME, KEBAB_CASE_ID_RE, isUnknownRecord, loadVault } from "./contract.js";
 import { ContractError, errorMessage, ResolutionError } from "./errors.js";
 import { gitOutput } from "./git.js";
 import { canonicalPath, expandHome, isWithin } from "./pathing.js";
@@ -12,10 +12,10 @@ import type { LoadedVault, Registry, UnknownRecord } from "./types.js";
 
 export { ResolutionError } from "./errors.js";
 
-export function defaultRegistryPath() {
+export function defaultRegistryPath(home = os.homedir()) {
   return process.env.KNOWLEDGE_VAULT_REGISTRY
     ? path.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY))
-    : path.join(os.homedir(), ".config", "knowledge-vault", "registry.yaml");
+    : path.join(home, ".config", "knowledge-vault", "registry.yaml");
 }
 
 export function loadRegistry(registryPath: string | undefined = defaultRegistryPath()): Registry {
@@ -190,19 +190,29 @@ function applicableVaultContext(cwd: string, registryPath: string | undefined): 
 
 interface ApplicabilityOptions { cwd?: string | undefined; registryPath?: string | undefined }
 
+export function resolveId(id: string, registryPath?: string): LoadedVault {
+  return registeredVault(id, loadRegistry(registryPath));
+}
+
 export function resolveVault(
   selector: string | null = null,
   { cwd = process.cwd(), registryPath = defaultRegistryPath() }: ApplicabilityOptions = {},
 ): LoadedVault {
   if (selector !== null && selector !== undefined) {
-    const selectorPath = path.resolve(expandHome(String(selector)));
-    if (fs.existsSync(selectorPath)) {
-      const root = fs.statSync(selectorPath).isDirectory() ? selectorPath : path.dirname(selectorPath);
-      return loadVault(root);
+    const selectorPath = path.resolve(cwd, expandHome(selector));
+    const stat = fs.statSync(selectorPath, { throwIfNoEntry: false });
+    const root = stat && canonicalPath(stat.isDirectory() ? selectorPath : path.dirname(selectorPath));
+    if (!root || KEBAB_CASE_ID_RE.test(selector)) {
+      const registry = loadRegistry(registryPath);
+      if (Object.hasOwn(registry.vaults, selector)) {
+        const record = registry.vaults[selector];
+        if (root && (!isUnknownRecord(record) || typeof record.path !== "string" || canonicalPath(record.path) !== root)) {
+          throw new ResolutionError(`ambiguous vault selector: ${selector}. Use ./${selector} or --id ${selector}`);
+        }
+        return registeredVault(selector, registry);
+      }
     }
-    const registry = loadRegistry(registryPath);
-    const record = registry.vaults[String(selector)];
-    if (isUnknownRecord(record) && typeof record.path === "string") return loadVault(record.path);
+    if (root) return loadVault(root);
     throw new ResolutionError(`unknown vault selector: ${selector}`);
   }
 
@@ -210,7 +220,7 @@ export function resolveVault(
   if (selection) return selection.vault;
   if (!registry) throw new ResolutionError("internal error: registry unavailable after vault resolution");
   const candidates = registeredCandidates(registry);
-  if (candidates.length === 1) return loadVault(candidates[0]![1]);
+  if (candidates.length === 1) return registeredVault(candidates[0]![0], registry);
   if (!candidates.length) throw new ResolutionError("no vault selected, no ancestor contract found, and registry has no valid vaults");
   throw new ResolutionError(`vault selection is ambiguous; choose one of: ${candidates.map(([vaultId]) => vaultId).join(", ")}`);
 }

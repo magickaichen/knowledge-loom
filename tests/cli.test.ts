@@ -118,6 +118,16 @@ test("probe follows a main checkout association from a linked worktree", async (
 
   assert.equal(await runCli(["probe", "--registry", registry], { cwd: nested, stdout, stderr }), 0, stderr.toString());
   assert.equal(stdout.toString(), `${fs.realpathSync(path.join(FIXTURES, "single-proactive"))}\n`);
+  const direct = path.join(FIXTURES, "shared-explicit");
+  fs.mkdirSync(path.join(nested, "shared-home"));
+  assert.equal(await runCli(["register", "shared-home", direct, "--registry", registry, "--apply"], { stdout, stderr }), 0);
+  assert.equal(await runCli(["associate", "shared-home", worktree, "--registry", registry, "--apply"], { stdout, stderr }), 0);
+  const selected = memoryStream();
+  assert.equal(await runCli(["probe", "--registry", registry], { cwd: nested, stdout: selected, stderr }), 0);
+  assert.equal(selected.toString().trim(), fs.realpathSync(direct));
+  fs.writeFileSync(registry, fs.readFileSync(registry, "utf8").replace("vault_id: shared-home", "vault_id: missing"));
+  assert.equal(await runCli(["probe", "--registry", registry], { cwd: nested, stdout, stderr }), 2);
+  assert.match(stderr.toString(), /unknown registered vault/);
 });
 
 test("audit reports declared content checks through the existing command", async (t) => {

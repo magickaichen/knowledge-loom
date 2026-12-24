@@ -263,7 +263,7 @@ test("an incomplete staged release cannot replace the usable bundle", async (t) 
     async list() { return [{ version: "0.9.0", revision: "a".repeat(40), published: true, prerelease: false }]; },
     async stage(release: { version: string }, destination: string) {
       await stageRelease(release, destination);
-      fs.rmSync(path.join(destination, "skills", "init-knowledge-vault", "references", "contract-schema.md"));
+      fs.rmSync(path.join(destination, "skills", "init-knowledge-vault", "references", "governed", "contract-schema.md"));
     },
   } });
   assert.equal(failed.status, "failed");
@@ -334,4 +334,29 @@ test("interruption after one adoption exchange retains all four original skills"
   }
   fault.mock.restore();
   assert.equal((await maintain({ command: "status", home })).status, "recovered");
+});
+
+test("governed bundles cannot pass the 0.10.1 updater's mandatory schema check", () => {
+  for (const name of ["init-knowledge-vault", "audit-knowledge-vault"]) {
+    const root = path.join(PACKAGE_ROOT, "skills", name);
+    assert.equal(fs.existsSync(path.join(root, "references/contract-schema.md")), false);
+    const schema = "references/governed/contract-schema.md";
+    assert.ok(fs.readFileSync(path.join(root, "SKILL.md"), "utf8").includes(schema));
+    assert.deepEqual(fs.readFileSync(path.join(root, schema)), fs.readFileSync(path.join(PACKAGE_ROOT, "references/contract-schema.md")));
+  }
+});
+
+test("a downloaded updater cannot switch an older external owner's skills", async t => {
+  const { home } = await bootstrapInstallation(t);
+  const root = path.join(home, ".local/share/knowledge-loom");
+  const state = fs.readFileSync(path.join(root, "state.json"));
+  const pointer = fs.realpathSync(path.join(root, "current"));
+  fs.writeFileSync(path.join(root, "maintenance.cjs"), "// older external owner");
+  const offline = path.join(home, "offline.cjs");
+  fs.writeFileSync(offline, 'global.fetch = () => { throw Error("unexpected lookup"); };');
+  const result = spawnSync(process.execPath, ["--require", offline, bootstrapRunner, "use", "--home", home], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /setup/);
+  assert.deepEqual(fs.readFileSync(path.join(root, "state.json")), state);
+  assert.equal(fs.realpathSync(path.join(root, "current")), pointer);
 });

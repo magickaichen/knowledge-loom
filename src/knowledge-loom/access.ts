@@ -1,3 +1,4 @@
+import { requireGovernance, validateAuthority, type Governance } from "./governance.js";
 import { localGitEnvironment } from "./git.js";
 import { classifyFailure } from "./remote-failure.js";
 import { spawnSync } from "node:child_process";
@@ -7,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { ContractError, isUnknownRecord, loadVault, renderContract, validateContractData } from "./contract.js";
-import { canonicalPath, isWithin, resolveVaultPath, resolveVaultPatternPrefix } from "./pathing.js";
+import { canonicalPath, isWithin } from "./pathing.js";
 import { atomicWriteText } from "./registry.js";
 import { runLockedProcess, withVaultLock } from "./vault-lock.js";
 import type { LoadedVault } from "./types.js";
@@ -25,25 +26,6 @@ function git(root: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 10_000 });
   if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
   return result.stdout.trim();
-}
-
-export function validateAuthority(vault: LoadedVault): void {
-  const errors = validateContractData(vault.contract).filter((item) => item.severity === "error");
-  if (errors.length) throw new ContractError(`invalid contract: ${errors.map((item) => item.message).join("; ")}`);
-  const contract = vault.contract;
-  const navigation = isUnknownRecord(contract.navigation) ? contract.navigation : {};
-  const files = [contract.instruction_roots, navigation.entrypoints].flatMap((value) => Array.isArray(value) ? value : []);
-  const views = isUnknownRecord(contract.focus_views) ? contract.focus_views : {};
-  for (const view of Object.values(views)) if (isUnknownRecord(view)) files.push(view.path);
-  for (const relative of files) {
-    const resolved = resolveVaultPath(vault.root, relative);
-    if (!resolved || !fs.statSync(resolved, { throwIfNoEntry: false })?.isFile()) throw new ContractError("contract file is missing or crosses the vault boundary");
-  }
-  const profiles = isUnknownRecord(contract.metadata_profiles) ? contract.metadata_profiles : {};
-  const privacy = isUnknownRecord(contract.privacy) ? contract.privacy : {};
-  const patterns: unknown[] = Array.isArray(privacy.never_track) ? [...privacy.never_track] : [];
-  for (const profile of Object.values(profiles)) if (isUnknownRecord(profile) && Array.isArray(profile.paths)) patterns.push(...profile.paths);
-  for (const pattern of patterns) if (!resolveVaultPatternPrefix(vault.root, pattern)) throw new ContractError("contract pattern crosses the vault boundary");
 }
 
 export function upstreamProblem(root: string, remote: string, branch: string): string | null {
@@ -64,7 +46,7 @@ export function operationInProgress(root: string): boolean {
     fs.existsSync(path.resolve(root, git(root, "rev-parse", "--git-path", name))));
 }
 
-export async function accessVault(vault: LoadedVault, { stateDir, now = Date.now, statusOnly = false }: { stateDir?: string | undefined; now?: () => number; statusOnly?: boolean } = {}) {
+export async function accessVault(vault: LoadedVault, { stateDir, now = Date.now, statusOnly = false, governance }: { stateDir?: string | undefined; now?: () => number; statusOnly?: boolean; governance: Governance }) {
   validateAuthority(vault);
   const base = { schema_version: 1, root: vault.root };
   const sync = isUnknownRecord(vault.contract.sync) ? vault.contract.sync : {};
@@ -76,7 +58,11 @@ export async function accessVault(vault: LoadedVault, { stateDir, now = Date.now
   if (problem) return { ...base, status: "unavailable", reason: problem };
   try {
     if (statusOnly) return await refresh(vault, remote, branch, stateDir, now, true);
-    const locked = await withVaultLock(vault.root, (trackWriter) => refresh(vault, remote, branch, stateDir, now, false, trackWriter));
+    const locked = await withVaultLock(vault.root, async (trackWriter) => {
+      const current = loadVault(vault.root);
+      requireGovernance(current, "access", governance);
+      return refresh(current, remote, branch, stateDir, now, false, trackWriter, governance);
+    });
     return locked.acquired ? locked.value : { ...base, status: "busy", reason: "another task owns the vault mutation lock; local work is preserved" };
   } catch (error) {
     if (error instanceof ContractError) throw error;
@@ -84,7 +70,7 @@ export async function accessVault(vault: LoadedVault, { stateDir, now = Date.now
   }
 }
 
-async function refresh(vault: LoadedVault, remote: string, branch: string, stateDir: string | undefined, now: () => number, statusOnly: boolean, trackWriter?: (pid: number, group?: boolean) => void) {
+async function refresh(vault: LoadedVault, remote: string, branch: string, stateDir: string | undefined, now: () => number, statusOnly: boolean, trackWriter?: (pid: number, group?: boolean) => void, governance?: Governance) {
   const base = { schema_version: 1, root: vault.root };
   const currentVault = loadVault(vault.root);
   validateAuthority(currentVault);
@@ -160,6 +146,7 @@ async function refresh(vault: LoadedVault, remote: string, branch: string, state
     else if (!ancestor(vault.root, head, revision)) status = "diverged";
     else if (statusOnly || operationInProgress(vault.root) || git(vault.root, "status", "--porcelain", "--untracked-files=all")) status = "behind";
     else {
+      if (governance) requireGovernance(latest, "access", governance);
       try {
         git(vault.root, "-c", `core.hooksPath=${os.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", revision);
         status = "integrated";
@@ -176,7 +163,7 @@ async function refresh(vault: LoadedVault, remote: string, branch: string, state
   return { ...base, ...(statusOnly ? { freshness: cached ? "cached" : "stale" } : {}), status, check: statusOnly ? "read-only" : cached ? "cached" : "performed", observed: previous, head: localRevision, state_file: file };
 }
 
-export async function configureInbound(vault: LoadedVault, remote: string, branch: string, apply: boolean) {
+export async function configureInbound(vault: LoadedVault, remote: string, branch: string, apply: boolean, governance: Governance) {
   validateAuthority(vault);
   if (!remote || remote.startsWith("-") || /[\s\0]/.test(remote)) throw new Error("a configured remote name is required");
   const check = spawnSync("git", ["-C", vault.root, "check-ref-format", `refs/heads/${branch}`], { encoding: "utf8" });
@@ -191,7 +178,7 @@ export async function configureInbound(vault: LoadedVault, remote: string, branc
   if (apply) {
     const before = fs.readFileSync(vault.contractPath, "utf8");
     const locked = await withVaultLock(vault.root, async () => {
-      validateAuthority(loadVault(vault.root));
+      requireGovernance(loadVault(vault.root), "access", governance);
       if (fs.readFileSync(vault.contractPath, "utf8") !== before) throw new Error("contract changed while waiting; preview again");
       atomicWriteText(vault.contractPath, rendered);
     });

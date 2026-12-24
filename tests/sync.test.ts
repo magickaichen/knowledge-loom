@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { runCli } from "../src/knowledge-loom/cli.ts";
-import { asRecord, copyFixture, PACKAGE_ROOT, temporaryDirectory } from "./helpers.ts";
+import { governed, asRecord, copyFixture, PACKAGE_ROOT, temporaryDirectory } from "./helpers.ts";
 
 function git(root: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", root, "-c", "user.name=Example", "-c", "user.email=example@example.com", ...args], { encoding: "utf8" });
@@ -26,7 +26,10 @@ function devices(t: TestContext) {
 }
 async function invoke(cwd: string, state: string, extra: string[] = [], now = 1_800_000_000_000) {
   let stdout = ""; let stderr = "";
-  const code = await runCli(["sync", "--state-dir", state, "--json", ...extra], { cwd, now: () => now, stdout: { write(v) { stdout += v; } }, stderr: { write(v) { stderr += v; } } });
+  const registry = extra.includes("--registry") ? extra[extra.indexOf("--registry") + 1] : undefined;
+  const resolution = extra.includes("--resolution") ? extra[extra.indexOf("--resolution") + 1] : undefined;
+  const authorization = extra.includes("--status") ? [] : governed(cwd, "sync", registry, "codex", resolution);
+  const code = await runCli(["sync", ...authorization, "--state-dir", state, "--json", ...extra], { cwd, now: () => now, stdout: { write(v) { stdout += v; } }, stderr: { write(v) { stderr += v; } } });
   assert.equal(code, 0, stderr);
   return asRecord(JSON.parse(stdout));
 }
@@ -52,7 +55,7 @@ test("offline sync remains pending across invocations while local commits remain
 test("non-fast-forward bypasses a fresh daily observation and preserves both devices in isolated semantic review", async (t) => {
   const { a, b, state, root, remote } = devices(t);
   let observed = "";
-  assert.equal(await runCli(["access", "--state-dir", state, "--json"], { cwd: b, now: () => 1_800_000_000_000, stdout: { write(v) { observed += v; } } }), 0);
+  assert.equal(await runCli(["access", ...governed(b), "--state-dir", state, "--json"], { cwd: b, now: () => 1_800_000_000_000, stdout: { write(v) { observed += v; } } }), 0);
   assert.equal(asRecord(JSON.parse(observed)).status, "current");
   commit(a, "remote.md", "# Independent remote contribution\n"); git(a, "push");
   commit(b, "local.md", "# Independent local contribution\n");
@@ -180,7 +183,7 @@ test("repeated push races stop after one publication attempt and retain new evid
 test("rewritten and unrelated remote histories retain local work without publication", async (t) => {
   for (const observed of [true, false]) {
     const { a, b, state } = devices(t);
-    if (observed) assert.equal(await runCli(["access", "--state-dir", state, "--json"], { cwd: b, stdout: { write() {} } }), 0);
+    if (observed) assert.equal(await runCli(["access", ...governed(b), "--state-dir", state, "--json"], { cwd: b, stdout: { write() {} } }), 0);
     commit(b, "local.md", "# Local\n");
     git(a, "checkout", "--orphan", "replacement"); git(a, "add", "."); git(a, "commit", "-m", "Replacement history"); git(a, "push", "--force", "origin", "HEAD:main");
     const before = git(b, "rev-parse", "HEAD");
@@ -212,7 +215,7 @@ test("interrupted publication keeps durable pending state and the surviving writ
   const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(script, `#!/bin/sh\nprintf ready > ${quote(marker)}\nwhile [ ! -f ${quote(release)} ]; do sleep 0.05; done\nexec git-receive-pack "$@"\n`, { mode: 0o755 });
   git(b, "config", "remote.origin.receivepack", quote(script));
-  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, "--state-dir", state, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
+  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, ...governed(b, "sync"), "--state-dir", state, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
   const exited = new Promise<void>((resolve) => owner.once("exit", () => resolve()));
   try {
     const deadline = Date.now() + 10_000;
@@ -245,7 +248,7 @@ test("inbound authentication failure is classified and retains a bounded retry o
   const { b, state } = devices(t);
   git(b, "config", "remote.origin.uploadpack", "printf 'Permission denied (publickey).' >&2; exit 1;");
   let output = "";
-  assert.equal(await runCli(["access", "--state-dir", state, "--json"], { cwd: b, stdout: { write(v) { output += v; } }, now: () => 1_800_000_000_000 }), 0);
+  assert.equal(await runCli(["access", ...governed(b), "--state-dir", state, "--json"], { cwd: b, stdout: { write(v) { output += v; } }, now: () => 1_800_000_000_000 }), 0);
   const result = asRecord(JSON.parse(output));
   assert.equal(asRecord(result.observed).failure, "authentication");
   assert.equal(asRecord(result.observed).retry_at, 1_800_000_300_000);
@@ -260,12 +263,24 @@ test("concurrent user edits during candidate audit prevent application", async (
   fs.writeFileSync(checker, `const fs=require('node:fs'); if(process.cwd().includes('reconcile-')) fs.writeFileSync(${JSON.stringify(path.join(b, "concurrent.md"))},'Unfinished user work\\n'); console.log(JSON.stringify({status:'pass',root:process.cwd(),validationDate:'2026-09-08',findings:[]}));`);
   const registry = path.join(root, "registry.json");
   fs.writeFileSync(registry, JSON.stringify({ schema_version: 1, vaults: {}, content_check_adapters: { "fictional-check": { executable: process.execPath, arguments: [checker] } } }));
+  const fallback = path.join(root, "default.json");
+  const wrong = path.join(root, "wrong.cjs");
+  const marker = path.join(root, "wrong-ran");
+  fs.writeFileSync(wrong, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")`);
+  fs.writeFileSync(fallback, fs.readFileSync(registry, "utf8").replace(checker, wrong));
+  const previous = process.env.KNOWLEDGE_VAULT_REGISTRY;
+  process.env.KNOWLEDGE_VAULT_REGISTRY = fallback;
+  t.after(() => {
+    if (previous === undefined) delete process.env.KNOWLEDGE_VAULT_REGISTRY;
+    else process.env.KNOWLEDGE_VAULT_REGISTRY = previous;
+  });
   commit(a, "remote.md", "# Remote\n"); git(a, "push"); commit(b, "local.md", "# Local\n");
   const pending = await invoke(b, state, ["--registry", registry]);
   const evidence = asRecord(pending.evidence);
   const resolution = path.join(root, "decision.json");
   fs.writeFileSync(resolution, JSON.stringify({ ours: evidence.ours, theirs: evidence.theirs, rationale: "Both contributions are independent.", files: [] }));
   const result = await invoke(b, state, ["--registry", registry, "--resolution", resolution]);
+  assert.equal(fs.existsSync(marker), false);
   assert.equal(result.status, "pending"); assert.match(String(result.reason), /changed during audit/);
   assert.equal(git(b, "rev-parse", "HEAD"), evidence.ours);
   assert.equal(fs.readFileSync(path.join(b, "concurrent.md"), "utf8"), "Unfinished user work\n");
@@ -299,7 +314,7 @@ test("interrupted candidate application keeps the surviving Git writer protected
   const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(script, `#!/bin/sh\nprintf ready > ${quote(marker)}\nwhile [ ! -f ${quote(release)} ]; do sleep 0.05; done\ncat\n`, { mode: 0o755 });
   git(b, "config", "filter.delayed.smudge", quote(script));
-  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, "--state-dir", state, "--resolution", resolution, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
+  const owner = spawn(process.execPath, ["--import", "tsx", "src/knowledge-loom/runner.ts", "sync", b, ...governed(b, "sync", undefined, "codex", resolution), "--state-dir", state, "--resolution", resolution, "--json"], { cwd: PACKAGE_ROOT, stdio: "ignore" });
   const exited = new Promise<void>((resolve) => owner.once("exit", () => resolve()));
   try {
     const deadline = Date.now() + 10_000;
@@ -343,4 +358,37 @@ test("bounded packets allow completion after explicit review of all larger sourc
   const result = await invoke(b, state, ["--resolution", resolution]);
   assert.equal(result.status, "synchronized");
   assert.equal(fs.readFileSync(path.join(b, "long.md"), "utf8"), longNote);
+});
+
+test("sync must revalidate registry and governance after waiting for the vault lock", async t => {
+  const { b, state, root, remote } = devices(t);
+  const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
+  const registry = path.join(root, "registry.yaml");
+  const before = git(remote, "rev-parse", "main");
+  commit(b, "note.md", "# Unpublished");
+  for (const file of [registry, path.join(b, "KNOWLEDGE_VAULT.md")]) {
+    let pending!: Promise<number>;
+    await withVaultLock(b, async () => {
+      pending = runCli(["sync", b, "--registry", registry, ...governed(b, "sync", registry), "--state-dir", state]);
+      fs.appendFileSync(file, "\n# Changed\n");
+    });
+    assert.equal(await pending, 2);
+    assert.equal(fs.existsSync(state), false);
+    assert.equal(git(remote, "rev-parse", "main"), before);
+  }
+});
+
+test("a publication review cannot authorize a resolution or follow a changed push URL", async t => {
+  const { b, root, state, remote } = devices(t);
+  const decision = path.join(root, "decision.json");
+  fs.writeFileSync(decision, "{}");
+  const publication = governed(b, "sync");
+  const reviewed = governed(b, "sync", undefined, "codex", decision);
+  const attempt = (...args: string[]) => runCli(["sync", b, "--state-dir", state, ...args]);
+  assert.equal(await attempt(...publication, "--resolution", decision), 2);
+  fs.writeFileSync(decision, '{"question":"changed"}');
+  assert.equal(await attempt(...reviewed, "--resolution", decision), 2);
+  git(b, "remote", "set-url", "--push", "origin", remote + ".other");
+  assert.equal(await attempt(...publication), 2);
+  assert.equal(fs.existsSync(state), false);
 });

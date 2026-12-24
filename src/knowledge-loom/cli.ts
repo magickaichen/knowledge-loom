@@ -1,3 +1,5 @@
+import { governanceEvidence, requireGovernance, type Governance } from "./governance.js";
+import { selectFocus } from "./focus.js";
 import path from "node:path";
 import { synchronizeVault } from "./sync.js";
 
@@ -8,14 +10,16 @@ import { auditVault } from "./audit.js";
 import { validateContractData } from "./contract.js";
 import { buildContract, initializeVault } from "./initializer.js";
 import { expandHome } from "./pathing.js";
-import { associateProject, registerVault, resolveApplicableVault, resolveVault } from "./registry.js";
+import { defaultRegistryPath, associateProject, registerVault, resolveId, resolveApplicableVault, resolveVault } from "./registry.js";
 import { errorMessage } from "./errors.js";
 import { isCurrentStatePolicy, isHistoryType, isWritePolicy } from "./types.js";
 import type { CliIo, Finding } from "./types.js";
 
-const HELP = `usage: knowledge-loom {sync,access,with-vault-lock,audit,probe,resolve,register,associate,init} ...
+const HELP = `usage: knowledge-loom {govern,focus,sync,access,with-vault-lock,audit,probe,resolve,register,associate,init} ...
 
 commands:
+  govern      bind a local governance snapshot to this session and operation
+  focus       resolve one subject and view without reading its contents
   sync        publish committed knowledge or prepare isolated reconciliation
   access      prepare a vault for retrieval with an authorized daily refresh
   with-vault-lock  run a cooperative writer under the shared mutation lock
@@ -28,12 +32,14 @@ commands:
 `;
 
 const COMMAND_HELP = {
-  sync: "usage: knowledge-loom sync [selector] [--registry PATH] [--state-dir PATH] [--json] [--status] [--resolution PATH]\n",
+  govern: "usage: knowledge-loom govern root --operation access|sync --session NONCE [--registry PATH] [--resolution PATH | --enable-inbound --remote NAME --branch NAME [--apply]]\n",
+  focus: "usage: knowledge-loom focus root [--subject SUBJECT] [--view NAME] [--registry PATH]\n",
+  sync: "usage: knowledge-loom sync [selector] [--registry PATH] [--session NONCE --governed EVIDENCE] [--state-dir PATH] [--json] [--status] [--resolution PATH]\n",
   "with-vault-lock": "usage: knowledge-loom with-vault-lock [selector] [--registry PATH] -- executable [arguments ...]\n",
-  access: "usage: knowledge-loom access [selector] [--registry PATH] [--state-dir PATH] [--json] [--status] [--enable-inbound --remote NAME --branch NAME [--apply]]\n",
+  access: "usage: knowledge-loom access [selector] [--registry PATH] [--session NONCE --governed EVIDENCE] [--state-dir PATH] [--json] [--status] [--enable-inbound --remote NAME --branch NAME [--apply]]\n",
   audit: "usage: knowledge-loom audit [selector] [--registry PATH] [--json]\n",
   probe: "usage: knowledge-loom probe [--registry PATH]\n",
-  resolve: "usage: knowledge-loom resolve [selector] [--registry PATH]\n",
+  resolve: "usage: knowledge-loom resolve [selector | --id ID] [--registry PATH]\n",
   register: "usage: knowledge-loom register vault_id path [--registry PATH] [--apply]\n",
   associate: "usage: knowledge-loom associate vault_id project_path [--registry PATH] [--replace] [--apply]\n",
   init: "usage: knowledge-loom init path --vault-id ID --title TITLE --subject SUBJECT [--subject SUBJECT ...] [--write-policy POLICY] [--current-state-policy POLICY] [--history TYPE] [--adopt] [--apply]\n",
@@ -41,21 +47,18 @@ const COMMAND_HELP = {
 
 type Command = keyof typeof COMMAND_HELP;
 
-interface ParsedOptions {
+interface ParsedOptions extends Governance {
+  operation?: string;
+  id?: string;
+  view?: string;
   help: boolean;
   command: Command | null;
   positional: string[];
   subject: string[];
-  registry?: string;
   json?: boolean;
   adopt?: boolean;
-  apply?: boolean;
   replace?: boolean;
   state_dir?: string;
-  resolution?: string;
-  enable_inbound?: boolean;
-  remote?: string;
-  branch?: string;
   status?: boolean;
   executable?: string[];
   vault_id?: string;
@@ -93,6 +96,7 @@ function parseArguments(arguments_: string[]): ParsedOptions {
   const options: ParsedOptions = { help: false, command, positional: [], subject: [] };
   const flags = new Set(command === "sync" ? ["--json", "--status"] : command === "access"
     ? ["--json", "--enable-inbound", "--apply", "--status"]
+    : command === "govern" ? ["--enable-inbound", "--apply"]
     : command === "audit"
     ? ["--json"]
     : command === "init"
@@ -103,6 +107,10 @@ function parseArguments(arguments_: string[]): ParsedOptions {
           ? ["--replace", "--apply"]
           : []);
   const valueOptions = new Set(["--registry"]);
+  if (command === "resolve") valueOptions.add("--id");
+  if (command === "focus") for (const name of ["--view", "--subject"]) valueOptions.add(name);
+  if (command === "govern") for (const name of ["--session", "--operation", "--remote", "--branch", "--resolution"]) valueOptions.add(name);
+  if (command === "access" || command === "sync") for (const name of ["--session", "--governed"]) valueOptions.add(name);
   if (command === "sync") for (const name of ["--state-dir", "--resolution"]) valueOptions.add(name);
   if (command === "access") for (const name of ["--state-dir", "--remote", "--branch"]) valueOptions.add(name);
   if (command === "init") {
@@ -124,9 +132,11 @@ function parseArguments(arguments_: string[]): ParsedOptions {
     const name = equals > 0 ? token.slice(0, equals) : token;
     if (valueOptions.has(name)) {
       const value = equals > 0 ? token.slice(equals + 1) : arguments_[++index];
-      if (value === undefined || value.startsWith("--")) throw new Error(`${name} requires a value`);
+      if (!value || value.startsWith("--")) throw new Error(`${name} requires a value`);
       const key = name.slice(2).replaceAll("-", "_");
-      if (key === "subject") options.subject.push(value);
+      if (key !== "subject" && Object.hasOwn(options, key)) throw new Error("duplicate " + name);
+      if (key === "session" || key === "governed" || key === "operation" || key === "view" || key === "id") options[key] = value;
+      else if (key === "subject") options.subject.push(value);
       else if (key === "resolution") options.resolution = value;
       else if (key === "state_dir") options.state_dir = value;
       else if (key === "remote") options.remote = value;
@@ -166,6 +176,7 @@ export async function runCli(
       return 0;
     }
 
+    options.registry ??= defaultRegistryPath();
     if (options.command === "with-vault-lock") {
       if (options.positional.length > 1 || !options.executable?.length) throw new Error(COMMAND_HELP["with-vault-lock"].trim());
       const vault = resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry });
@@ -175,10 +186,22 @@ export async function runCli(
       return locked.value;
     }
 
+    if (options.command === "govern" || options.command === "focus") {
+      requirePositionals(options, 1, COMMAND_HELP[options.command]);
+      const vault = resolveVault(options.positional[0]!, { cwd, registryPath: options.registry });
+      if (options.subject.length > 1) throw new Error("choose one subject");
+      const result = options.command === "govern"
+        ? governanceEvidence(vault, options.operation ?? "", options)
+        : selectFocus(vault, options.subject[0], options.view);
+      stdout.write(result + "\n");
+      return 0;
+    }
+
     if (options.command === "sync") {
       if (options.positional.length > 1 || (options.status && options.resolution)) throw new Error(COMMAND_HELP.sync.trim());
       const vault = resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry });
-      const result = await synchronizeVault(vault, { stateDir: options.state_dir, registryPath: options.registry, statusOnly: options.status === true, resolution: options.resolution, now });
+      if (!options.status) requireGovernance(vault, "sync", options);
+      const result = await synchronizeVault(vault, { governance: options, stateDir: options.state_dir, statusOnly: options.status === true, now });
       stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status} ${vault.root}\n`);
       return 0;
     }
@@ -190,9 +213,10 @@ export async function runCli(
       if (!options.enable_inbound && (options.apply || options.remote || options.branch)) throw new Error("--apply, --remote and --branch require --enable-inbound");
       if (options.enable_inbound && options.status) throw new Error("--status cannot enable inbound access");
       if (options.enable_inbound && (!vault || !options.remote || !options.branch)) throw new Error("enabling inbound requires a vault, --remote and --branch");
+      if (vault && !options.status) requireGovernance(vault, "access", options);
       const result = options.enable_inbound && vault
-        ? await configureInbound(vault, options.remote!, options.branch!, options.apply === true)
-        : vault ? await accessVault(vault, { stateDir: options.state_dir, now, statusOnly: options.status === true })
+        ? await configureInbound(vault, options.remote!, options.branch!, options.apply === true, options)
+        : vault ? await accessVault(vault, { governance: options, stateDir: options.state_dir, now, statusOnly: options.status === true })
           : { schema_version: 1, root: null, status: "not-applicable" };
       const qualifier = "freshness" in result ? ` (${result.freshness} observation)` : "";
       stdout.write(options.json ? `${JSON.stringify(result)}\n` : `${result.status}${qualifier}${result.root ? ` ${result.root}` : ""}\n`);
@@ -207,6 +231,11 @@ export async function runCli(
       return findings.some((item) => item.severity === "error") ? 1 : 0;
     }
     if (options.command === "resolve") {
+      if (options.id) {
+        requirePositionals(options, 0, COMMAND_HELP.resolve);
+        stdout.write(resolveId(options.id, options.registry).root + "\n");
+        return 0;
+      }
       if (options.positional.length > 1) throw new Error(COMMAND_HELP.resolve.trim());
       stdout.write(`${resolveVault(options.positional[0] ?? null, { cwd, registryPath: options.registry }).root}\n`);
       return 0;

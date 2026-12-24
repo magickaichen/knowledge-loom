@@ -4,8 +4,12 @@
 branch already authorized by `sync.inbound`. Provider lifecycle hooks and backup adapters remain
 external. The command does not create a local knowledge commit before synchronization.
 
+Read the contract and every instruction root. Confirm authority and obtain fresh evidence
+for each non-status invocation under [the governance gate](../references/protocol.md#prepare-inbound-access).
+Use the [migration helper](runtime-maintenance.md#migrate-access-and-sync-scripts) with the same registry throughout.
+
 ```sh
-knowledge-loom sync /path/to/vault --json
+reviewed sync
 knowledge-loom sync /path/to/vault --status --json
 ```
 
@@ -14,7 +18,7 @@ resolution file. This review is required for clean text as well as textual confl
 agent procedure and resolution format are in [Pending synchronization](../references/synchronization.md).
 
 ```sh
-knowledge-loom sync /path/to/vault --resolution /path/to/resolution.json --json
+reviewed sync --resolution /path/to/resolution.json
 ```
 
 Use the same `--registry` and `--state-dir` values across access and sync. Operational records and

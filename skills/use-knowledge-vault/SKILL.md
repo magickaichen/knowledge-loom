@@ -29,24 +29,20 @@ policy, lifecycle, and failure behavior.
    - When the user explicitly requests a vault operation, run `resolve`. Append a selector only
      when the user or invoking wrapper supplied one, and apply the protocol's selection failure
      behavior.
-3. Treat the returned canonical root as the only selected vault. Read its contract and instruction
-   roots. For audits and explicitly read-only work, use only `access <vault-path> --status --json`
-   and finish after retrieval. For ordinary work, follow **Prepare inbound access** with
-   `node "<skill-root>/scripts/knowledge-loom.mjs" access <vault-path> --json` before ordinary
-   retrieval. After integration, reload governing files and
-   complete **Retrieve** using the updated knowledge. Carry degraded access state into claims that
-   depend on remote freshness; use only context that materially affects the primary task.
+3. Pin the canonical root and registry. Read the contract and all instruction roots locally.
+   For audits and explicit read-only requests stay local with `access ROOT --status --json`.
+   Otherwise follow **Prepare inbound access** including its governance gate. Reload governing
+   files after integration or update. Complete **Retrieve** and disclose freshness limitations.
 4. Evaluate **Write authorization** after the primary task. Enter **Distill** only when the selected
    policy and current request authorize a vault change. When that branch will create or restructure
    an agent-consumed note or navigation pointer, apply the protocol's **Agent-readable
-   writing** gate. If the active skill catalog exposes `writing-for-agents`, invoke that unmodified
-   companion at this point for structure, context pointers, information hierarchy, co-location, and
-   pruning, then complete the protocol gate. Its absence selects the built-in gate and does not
-   block the authorized write.
+   writing** gate. When a trusted, applicable `writing-for-agents` skill is available within
+   existing authority, invoke it for structure and navigation, then complete the built-in gate.
+   Otherwise use the built-in gate alone. Authority, evidence and lifecycle stay with the protocol.
 5. After any write, run the deterministic audit:
 
    ```bash
-   node "<skill-root>/scripts/knowledge-loom.mjs" audit <vault-path>
+   node "<skill-root>/scripts/knowledge-loom.mjs" audit <vault-path> --registry PATH
    ```
 
    This single audit includes any read-only content checker declared by the contract and configured

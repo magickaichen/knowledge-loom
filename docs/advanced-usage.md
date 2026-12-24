@@ -29,7 +29,8 @@ Knowledge Loom keeps vault IDs and project associations in the local user regist
 ~/.config/knowledge-vault/registry.yaml
 ```
 
-Set `KNOWLEDGE_VAULT_REGISTRY` to use another registry file. The registry has this shape:
+Explicit `--registry PATH` takes priority over `KNOWLEDGE_VAULT_REGISTRY`, which takes
+priority over the home default. Set an absolute path for both clients and their hooks. The registry has this shape:
 
 ```yaml
 schema_version: 1
@@ -168,9 +169,7 @@ authorizing the corresponding `KNOWLEDGE_VAULT.md` change.
 ## Optional writing companion
 
 Matt Pocock's [`writing-for-agents`](https://github.com/mattpocock/skills/blob/main/skills/productivity/writing-for-agents/SKILL.md)
-skill is an optional companion, not a prerequisite. When it is already available in the active
-agent, `use-knowledge-vault` invokes the unmodified skill only after an authorized Distill write
-will create or restructure an agent-consumed note or navigation pointer. It can improve
-structure and retrieval quality, but it cannot expand Knowledge Loom's authority or lifecycle
-boundaries. Without the companion, Knowledge Loom applies its built-in agent-readable writing gate
+skill is an optional companion, not a prerequisite. For authorized creation or restructuring of
+agent-readable notes and navigation, use it when available, trusted and applicable within the
+original authorization. The protocol retains authority over evidence and lifecycle. Without the companion, Knowledge Loom applies its built-in agent-readable writing gate
 and completes the same authorized workflow.
