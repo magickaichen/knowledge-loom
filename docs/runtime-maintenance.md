@@ -1,65 +1,44 @@
 # Codex and Claude Code maintenance routing
 
-The shared-skills route gives both runtimes one installation owner and one device-local set of
-release and vault observations. Setup installs an external command and user instructions independently
-of the adopted skill release. Actual access calls that command, including access later in a session.
-Session startup only exposes the route; it performs no release lookup or vault fetch.
+## Managed installation
 
-## Preview and configure
-
-Build from a trusted checkout with `npm ci && npm run build:maintenance`. Start with:
+Stop all affected clients and maintenance jobs. Back up the installation, skill links,
+runtime settings, user instructions and hook trust state. Keep project settings intact.
+Choose a trusted release checkout and run from its root in a neutral environment.
+Use Node.js 20+, Git, Python 3 and a local macOS or Linux filesystem with atomic exchange.
 
 ```sh
-node dist/maintenance.cjs setup --source /path/to/matching-source
+node managed/maintenance.cjs setup --source "$PWD"
+node managed/maintenance.cjs setup --source "$PWD" --apply
+owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
+node "$owner" runtime-status
 ```
 
-Read the runtime versions, installation paths, duplicates, plugin ownership, and proposed configuration.
-The source must match all existing ordinary skills, including their local file modes and extra files.
-For an old installation, provide its matching release checkout; the external command comes from the
-new build and works even when the old skill has no maintenance instructions. For a fresh installation,
-setup creates the four skills from the supplied source. Prerelease and uncommitted development
-sources are for isolated testing; use trusted published sources for real installation.
+Review every proposed file before applying. Use the same options for preview and apply.
+Add `--runtime codex` or `--runtime claude` for a single new client. The default registers
+both. Add `--migrate` only after reviewing matching duplicates and Claude plugin ownership.
+Disable a conflicting Codex plugin through its owner. Never replace plugin caches.
+Standalone installs with different contents need owner-managed removal or migration first.
+Keep a backup of all local changes.
 
-Apply the preview with `--apply`. When duplicates exist, explicitly add `--migrate`:
+Setup creates or adopts four matching skills in `.agents/skills`. Claude uses links
+to that location and Codex can discover it directly. User instructions contain a short
+stable block. Each read-only route returns the generation's current policy and canonical
+skill directory. SessionStart also supplies the current policy. Both clients register
+UserPromptSubmit. Claude registers PreToolUse for `Read|Skill`. A change to these
+interfaces requires a new reviewed migration. Setup preserves unrelated instructions
+and JSON values. Repeating setup reconciles recognized old Node paths and duplicate
+registrations. A customized block or hook stops the operation.
 
-```sh
-node dist/maintenance.cjs setup --source /path/to/matching-source --apply --migrate
-```
-
-Setup adopts `.agents/skills`, links Claude's four skill paths to that owner, and migrates existing
-Codex-specific ordinary copies to the same owner. Codex discovers shared skills directly. Independent
-ordinary duplicates must match the source before migration. Local changes stop setup before adoption.
-Existing shared aliases are already one owner and need no duplicate migration.
-
-For Claude, `--migrate` disables only enabled `knowledge-loom@…` entries in user settings; its plugin
-cache and installation-manager records stay intact for recovery. Other plugins and settings remain.
-Codex native-plugin configuration requires explicit migration through its plugin manager before
-setup can proceed. Plugin-linked ordinary skills require owner migration too; setup never edits a
-versioned plugin cache. Project-scoped, managed enterprise, and custom runtime-home installations
-are outside automatic user-home discovery: remove/disable their Knowledge Loom owner explicitly
-before adopting this route. Do not enable an additional owner afterward.
-
-Setup preserves original configuration text in `~/.local/share/knowledge-loom/runtime-backups/`.
-It appends a bounded managed block to user `AGENTS.md` / `CLAUDE.md`, or rewrites an existing block
-in place to the current routing text, and adds SessionStart and UserPromptSubmit commands to Codex
-`hooks.json` / Claude `settings.json`. One generator produces both the managed block and the
-SessionStart routing text, so the two stay identical. Claude also receives a
-`Read|Skill` PreToolUse hook.
-Unrelated instruction text is preserved byte for byte;
-JSON retains unrelated values. Configuration symlinks require explicit owner migration. Repeating
-setup is idempotent. Previously bootstrapped runtime-specific targets remain tracked by the same
-maintenance owner when shared targets are added. A busy coordinator stops configuration; retry
-after its writer finishes. Directory symlinks escaping the selected home are rejected, and a
-configuration change observed during setup stops replacement so the new text is preserved. Inspect the preview again after any local change.
-
-`configured` means the installed external command passed its local hook self-check. It does **not**
-mean an active runtime has loaded the new configuration. Start or resume a runtime as supported by
-that runtime, approve hook trust if required, and verify an actual route call before treating the
-cooperative route as active. Codex records hook trust per `hooks.json` entry in `config.toml`
-`hooks.state`, so its first interactive start after setup asks the user to trust the new
-SessionStart and UserPromptSubmit commands. Approve both so the startup routing text and the
-applicability notice reach the session. Managed policy, disabled hooks, or an already loaded instruction snapshot
-can prevent activation. Setup does not override them or force an active session to restart.
+`configured` reports a local configuration check. Verify the actual client, trust prompts,
+project overrides, effective hooks, skill discovery and route in fresh sessions. A trusted
+hook on one client says nothing about the other. Check the approved command paths and
+keep disabled choices. Changed Codex configuration requires another preview and setup.
+If any effective binding is unknown, leave supervised activation off. Once you can
+guarantee the [supervised launch contract](release-maintenance.md#authorize-a-maintenance-window),
+repeat preview and apply with `--supervised` and start every client through the launcher.
+This authorizes unattended switching at a later maintenance window. It never grants
+vault access, hook trust or permission to start a scheduler.
 
 ## Applicability notice
 
@@ -79,74 +58,25 @@ reminder; the probe and route remain authoritative for vault selection.
 
 ## Upgrade from 0.10.1
 
-Keep contract schema version 1. Identify the installation by its external executable,
-managed instructions and hooks as well as its skills. A 0.10.0 command can still own
-0.10.1 skills. It lacks `--operation read-only`, and even a Claude Read can trigger a
-fetch. Old routes can fast-forward or push without review even after rejecting an update.
+Keep legacy clients and jobs stopped. Older Read hooks can trigger transport.
+Use the archived 0.11.0 migration procedure with a verified matching release first.
+Never point a legacy owner at new skills or install a new skill over its links.
 
-**Before upgrading**, stop both clients' sessions, jobs and hooks, including Claude
-PreToolUse for Read and Skill. Stop other installers. Back up the external command,
-maintenance state, current pointer, skill links and targets, both clients' configuration
-and instruction files. Preserve local edits and link destinations.
+## Upgrade from 0.11.0
 
-**Standalone skills** without a maintenance owner can be upgraded individually. Replace
-each installed skill through its original manager, verify its canonical directory and
-bundled runner, then reload it in a fresh session. Test on a synthetic vault before
-resuming. Never replace individual skills in a shared installation.
+Use the new release checkout for both commands under [Managed installation](#managed-installation).
+The installer recognizes the published 0.11.0 runner and its exact routing blocks.
+A mismatched owner, changed managed contents or an incompatible pin stops migration.
+Resolve each conflict under the original owner while offline. An older updater cannot
+upgrade itself. Keep all clients stopped until migration completes.
 
-**Shared installation** owners run setup once for both clients outside any vault. Set
-`new_executable` to the trusted 0.11.0 command and `old_source` to the source matching
-the installed skills. Use the same absolute Node executable as the hooks. Compare
-`node -p process.execPath` with their commands. If the path changed, keep callers
-stopped until you retire the old Loom commands and verify the replacements. Preserve
-unrelated hooks and settings.
-
-Preview first. Apply only the reviewed configuration, following the duplicate migration
-procedure above if needed.
-
-```sh
-owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
-node "$new_executable" setup --source "$old_source"
-```
-
-```sh
-node "$new_executable" setup --source "$old_source" --apply || exit 1
-cmp "$new_executable" "$owner" || exit 1
-node "$owner" runtime-status
-```
-
-**Before switching skills**, require `configured` and check the files directly.
-
-- In `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`, verify one managed block each,
-  with local first access and `--governed` for the matching runtime and owner.
-- Check `~/.codex/hooks.json` and `~/.claude/settings.json`. Require exactly one
-  working Loom command per enabled event, with no stale copies. Check SessionStart
-  and UserPromptSubmit in each client and Claude PreToolUse for `Read|Skill`.
-  Verify the Node path, owner, home and runtime in each command.
-
-On interruption, a missing or duplicate command, or `routing-incomplete`, keep both
-clients stopped. Resolve stale entries, repeat preview and complete setup, then repeat
-these checks before running `use`. Setup alone preserves the adopted skills.
-
-With separate update permission, run `node "$owner" use` once for the shared installation.
-Repeat the executable comparison, `runtime-status` and file checks. Verify version 0.11.0,
-the intended revision and both clients' canonical paths to the same four skills. Neither
-`configured`, `updated` nor exit 0 proves a complete migration. In fresh sessions with
-only a synthetic vault, verify local first access, refusal of ungoverned sync and an
-authorized operation in each client before resuming jobs.
-
-The old updater rejects the new package before activation. A missing legacy
-`references/contract-schema.md` during staging is expected for this transition. Do not
-copy the file back, replace managed links or run an old setup over the new owner.
-After setup, wait for `recovery.retryAt` on backoff or the next due check on `not-due`.
-An explicitly authorized `use --pin 0.11.0` schedules a check and changes persistent policy.
-Restore the intended pin only with approval. A rollback to old skills leaves the new owner
-in place. Keep work paused because old runners cannot issue evidence. Repair incomplete
-configuration by repeating preview and setup with the trusted executable. Never assume a
-failed or interrupted install has stopped old sessions. Restoring the old executable
-also restores its ungoverned transfer behavior. If you must roll back, preserve uncommitted
-work and configuration backups, stop automated callers and restrict access to explicit
-local reads until the new setup and verification succeed again.
+During setup, a `configuring` record gates the launcher. An exchange leaves the original
+file beside the configuration under a unique `.loom-*` name. On interruption preserve
+these files and repeat the same approved setup. Recovery checks the recorded original,
+intended result and displaced file. If there is a third value, preserve both copies,
+reconcile the edit manually and review again. Do not delete the guard to bypass a conflict.
+Verify that each registered event has one effective command for the right runtime,
+Node path and HOME. Repeat the fresh-session checks for both clients.
 
 ## Migrate access and sync scripts
 
@@ -229,19 +159,14 @@ Git can update a shared index timestamp even with optional writes disabled. An a
 index in the checkout or an initialized submodule therefore stops the audit with
 `git.split-index`. Failed Git inspection also leaves the audit incomplete. In either case the
 runner exits with an error before calling a declared checker. Keep the checkout unchanged.
-The route reads cached advisories without taking maintenance locks or recovering interrupted
+The route reads cached advisories without acquiring a writer lock or recovering interrupted
 updates. Assess them in memory, pause affected work and leave any pending assessment unresolved.
 Read-only routes reject `--advisory-assessment` even when the file matches the current evidence.
 Keep setup, status recovery, refresh and sync outside this operation. An authorized access route may
 fetch, install or fast-forward even when no note edits were requested.
 
-Existing shared installations need **both** updated skills and the external command. Outside
-read-only work, preview and apply setup from the patched build using the matching installed
-source above. Update older skills through authorized release maintenance. Verify the external
-`--help` lists `read-only`, both managed blocks contain the flag, and the updated audit runner
-is installed. Start fresh sessions to verify the loaded instructions and hooks. Until then,
-stop strict work before invoking legacy routes or tools. A bundle update alone leaves old hooks
-and routing instructions active. No vault contract migration is required.
+For legacy shared installations, complete [migration](#managed-installation) before
+using any route. Keep the old command stopped until the new registration is verified.
 
 ## Actual access and publication
 
@@ -272,7 +197,9 @@ follow [Prepare inbound access](../references/protocol.md#prepare-inbound-access
 a Codex project call looks like this (use a fresh session per request and fresh evidence each attempt).
 
 ```sh
-session="codex/$(uuidgen)"
+# Use generation and skillRoot from the same successful read-only observation.
+runner="$skillRoot/use-knowledge-vault/scripts/knowledge-loom.mjs"
+session="codex/$generation/$(uuidgen)"
 evidence=$(node "$runner" govern "$root" --registry "$registry" --session "$session" --operation access) &&
 node "$HOME/.local/share/knowledge-loom/maintenance.cjs" route --runtime codex --mode project \
   --selector "$root" --registry "$registry" --session "$session" --governed "$evidence" --operation access
@@ -300,7 +227,7 @@ remain external.
 
 Release `installedVersion` is the disk version. `loadedVersion` remains `unknown` unless the session
 can substantiate `--loaded-version VERSION`; an on-disk version is not loaded-version evidence.
-Routine updates do not require restart. When a verified advisory exists, the route returns
+Reload the pinned instructions if a known cached version differs. When a verified advisory exists, the route returns
 `advisory-assessment-required` **before** access/integration or publication. The active authorized
 runtime assesses whether this operation is affected. For ordinary access or sync, copy the returned
 `assessmentRequest` to a JSON file and add `proceed` and an evidence-backed `rationale`; retry with `--advisory-assessment PATH`.

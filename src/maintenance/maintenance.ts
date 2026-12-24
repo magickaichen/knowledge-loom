@@ -1,3 +1,5 @@
+import { admitWriter } from "./admission.js";
+import { digest, launcher, probe, RUNNER } from "./owner.js";
 import { isStableVersion, compareVersions } from "./version.js";
 import { exchangeInstallation, type TrackWriter } from "./exchange.js";
 import { spawnSync } from "node:child_process";
@@ -13,15 +15,22 @@ export interface MaintenanceOptions {
   home: string;
   source?: string;
   bootstrapRunner?: string;
+  setup?: boolean;
+  supervised?: boolean;
   targets?: string[];
   loadedVersion?: string;
   pin?: string;
   lockWaitMs?: number;
 }
 interface InstallationLink { originalLink?: string; target: string; backup: string; route: "copy" | "symlink" | "skills-cli"; }
-interface Recovery { attempts: number; retryAt: number; error: string; }
-interface Pending { advisories: Advisory[]; bundle: string; installedVersion: string; installedRevision: string; fingerprints: Record<string, string>; lastCheck: number; }
+interface Recovery { paused?: boolean; attempts: number; retryAt: number; error: string; }
+interface Pending { tree: string; runnerHash: string; advisories: Advisory[]; bundle: string; installedVersion: string; installedRevision?: string; fingerprints: Record<string, string>; lastCheck?: number; }
 interface State {
+  tree?: string;
+  bindingsHash?: string;
+  supervised?: boolean;
+  prepared?: Pending;
+  runnerHash?: string;
   checkRequested?: boolean;
   attempt?: number;
   advisories?: Advisory[];
@@ -40,7 +49,9 @@ interface State {
 export interface MaintenanceResult {
   installations?: InstallationLink[];
   advisories?: Advisory[];
-  restartRequired?: false;
+  activation?: "unverified";
+  preparedVersion?: string;
+  instruction?: string;
   status: string;
   installedVersion: string;
   loadedVersion: string;
@@ -49,11 +60,57 @@ export interface MaintenanceResult {
   lastCheck?: number;
   recovery?: Recovery;
 }
+function skillHashes(bundle: string) {
+  return Object.fromEntries(SKILLS.map(name => [name, fingerprint(path.join(bundle, "skills", name))]));
+}
+
+function flushDirectory(directory: string) {
+  const fd = fs.openSync(directory, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function switchBundle(root: string, staged: string) {
+  const pointer = path.join(root, `current.${randomUUID()}`);
+  fs.symlinkSync(staged, pointer);
+  fs.renameSync(pointer, path.join(root, "current"));
+  flushDirectory(root);
+}
+
 function save(file: string, value: unknown): void {
   const temporary = `${file}.${randomUUID()}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2));
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2));
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
   fs.renameSync(temporary, file);
+  flushDirectory(path.dirname(file));
 }
+export function sealBindings(root: string, supervised: boolean): void {
+  const file = path.join(root, "state.json");
+  const state = JSON.parse(fs.readFileSync(file, "utf8")) as State;
+  verifyTree(root, state);
+  verifyLinks(root, state.links, state);
+  if (fs.realpathSync(path.join(root, "current")) !== state.bundle || fs.readFileSync(path.join(root, "maintenance.cjs"), "utf8") !== launcher) throw new Error("owner changed before activation");
+  state.bindingsHash = digest(path.join(root, "runtimes.json"));
+  state.supervised = supervised;
+  save(file, state);
+}
+
+function verifyTree(root: string, active: State | Pending): void {
+  if (path.dirname(active.bundle) !== path.join(root, "bundles") || fs.realpathSync(active.bundle) !== active.bundle ||
+      fingerprint(active.bundle) !== active.tree) throw new Error("local modification in managed bundle; inspect installation");
+}
+
+function verifyLinks(root: string, links: InstallationLink[], active: State | Pending) {
+  for (const link of links) {
+    const name = path.basename(link.target);
+    const expected = path.join(root, "current", "skills", name);
+    if (!fs.lstatSync(link.target).isSymbolicLink() || fs.readlinkSync(link.target) !== expected ||
+        fingerprint(link.target) !== active.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
+  }
+}
+
 function installationRoute(target: string): InstallationLink["route"] {
   let directory = path.dirname(target);
   while (true) {
@@ -98,19 +155,24 @@ function applicableAdvisories(installed: State | Pending, loadedVersion?: string
 
 // Even maintenance status can acquire locks and finish interrupted writes.
 export function inspectRelease(home: string, loadedVersion: string | undefined, now: number) {
-  const root = path.join(home, ".local/share/knowledge-loom");
+  const root = path.join(fs.realpathSync(home), ".local/share/knowledge-loom");
   const file = path.join(root, "state.json");
   const base = { entryPoint: path.join(root, "maintenance.cjs"), loadedVersion: loadedVersion ?? "unknown" };
   if (!fs.existsSync(file)) return { ...base, status: "not-bootstrapped", installedVersion: "unknown", advisories: [] };
   const state = JSON.parse(fs.readFileSync(file, "utf8")) as State;
   const current = fs.realpathSync(path.join(root, "current"));
-  const installed = state.pending?.bundle === current ? state.pending : state;
+  const installed = state;
   if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
+  if (state.pending || fs.existsSync(path.join(root, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
+  verifyTree(root, installed);
+  if (state.bindingsHash && digest(path.join(root, "runtimes.json")) !== state.bindingsHash) throw new Error("runtime ownership changed");
+  if ((fs.lstatSync(base.entryPoint).mode & 0o777) !== 0o600 || fs.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
+  verifyLinks(root, state.links, installed);
   const checked = installed.lastCheck;
   const stale = state.checkRequested || state.recovery || state.attempt !== undefined
     || (checked !== undefined && (now < checked || now - checked >= RELEASE_INTERVAL));
   return {
-    ...base, status: "read-only", installedVersion: installed.installedVersion, installedRevision: installed.installedRevision,
+    ...base, status: "read-only", activation: "unverified", supervised: !!state.supervised, preparedVersion: state.prepared?.installedVersion, recovery: state.recovery, generation: path.basename(current), skillRoot: path.join(current, "skills"), installations: state.links, installedVersion: installed.installedVersion, installedRevision: installed.installedRevision,
     advisories: applicableAdvisories(installed, loadedVersion), lastCheck: checked,
     freshness: checked === undefined ? "unknown" : stale ? "stale" : "cached",
   };
@@ -121,7 +183,7 @@ export async function maintain(options: MaintenanceOptions, ports: MaintenancePo
 
 export async function withInstallation<T>(
   options: MaintenanceOptions, ports: MaintenancePorts,
-  work: (check: () => Promise<MaintenanceResult>) => Promise<T>,
+  work: (check: () => Promise<MaintenanceResult>, trackWriter?: TrackWriter) => Promise<T>,
 ): Promise<T> {
   const root = path.join(fs.realpathSync(options.home), ".local", "share", "knowledge-loom");
   const unavailable = (status: string) => work(async () => ({
@@ -131,7 +193,14 @@ export async function withInstallation<T>(
   fs.mkdirSync(root, { recursive: true });
   const lock = path.join(root, "lock.git");
   if (!fs.existsSync(path.join(lock, "HEAD")) && spawnSync("git", ["init", "--bare", lock], { timeout: 10_000 }).status !== 0) throw new Error("cannot initialize installation lock");
-  const acquired = await withVaultLock(lock, trackWriter => work(() => maintainLocked(options, ports, trackWriter)), options.lockWaitMs ?? 2_000);
+  const acquired = await withVaultLock(lock, async trackWriter => {
+    const exclusive = options.command === "bootstrap";
+    const fd = exclusive ? admitWriter(root) : undefined;
+    if (exclusive && fd === undefined) throw new Error("active session; stop clients before setup");
+    try { return await work(() => maintainLocked(options, ports, trackWriter), trackWriter); }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }, options.lockWaitMs ?? 2_000);
+  if (!acquired.acquired && options.setup) throw new Error("installation busy; retry setup later");
   return acquired.acquired ? acquired.value : unavailable("busy");
 }
 async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePorts, trackWriter: TrackWriter): Promise<MaintenanceResult> {
@@ -157,27 +226,39 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     fs.mkdirSync(root, { recursive: true });
     const bundle = path.join(root, "bundles", randomUUID());
     copyBundle(options.source, bundle);
-    const runnerSource = options.bootstrapRunner ?? path.join(options.source, "dist", "maintenance.cjs");
-    const temporaryRunner = `${entryPoint}.${randomUUID()}.tmp.cjs`;
-    fs.copyFileSync(runnerSource, temporaryRunner);
-    if (spawnSync(process.execPath, [temporaryRunner, "--help"], { timeout: 10_000 }).status !== 0) throw new Error("external entry point verification failed");
-    fs.renameSync(temporaryRunner, entryPoint);
-    const fingerprints = Object.fromEntries(SKILLS.map((name) => [name, fingerprint(path.join(bundle, "skills", name))]));
-    const state: State = { schema: 1, adopting: true, links, installedVersion: version, bundle, fingerprints };
+    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(path.join(bundle, RUNNER))) throw new Error("bootstrap runner differs from release");
+    const runnerHash = probe(bundle);
+    if (fs.existsSync(entryPoint) && fs.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner collision");
+    if (!fs.existsSync(entryPoint)) fs.writeFileSync(entryPoint, launcher, { flag: "wx", mode: 0o600 });
+    const fingerprints = skillHashes(bundle);
+    const state: State = { schema: 1, supervised: !!options.supervised, tree: fingerprint(bundle), runnerHash, advisories: readAdvisories(bundle), adopting: true, links, installedVersion: version, bundle, fingerprints };
     save(stateFile, state);
     await finishAdoption(root, state, trackWriter);
     save(stateFile, state);
     return { ...result("bootstrapped", version), installations: links };
   }
   if (!fs.existsSync(stateFile)) return result("not-bootstrapped", "unknown");
-  const verifyOwner = () => {
-    if (ports.executable && (!fs.existsSync(entryPoint) || !ports.executable.equals(fs.readFileSync(entryPoint)))) {
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
+  if (state.schema !== 1) throw new Error("unsupported installation schema");
+  const binding = path.join(root, "runtimes.json");
+  const pointerPath = path.join(root, "current");
+  const verifyOwner = (active: State | Pending, executing = true) => {
+    verifyTree(root, active);
+    if (!fs.lstatSync(entryPoint).isFile() || (fs.lstatSync(entryPoint).mode & 0o777) !== 0o600 || fs.readFileSync(entryPoint, "utf8") !== launcher ||
+        fs.realpathSync(pointerPath) !== active.bundle || digest(path.join(active.bundle, RUNNER)) !== active.runnerHash ||
+        (executing && ports.executable && !ports.executable.equals(fs.readFileSync(path.join(active.bundle, RUNNER))))) {
       throw new Error("external maintenance owner differs; complete setup before updating skills");
     }
+    verifyLinks(root, state.links, active);
+    if (!options.setup && (state.bindingsHash || fs.existsSync(binding))) {
+      if (digest(binding) !== state.bindingsHash) throw new Error("runtime ownership changed; repeat setup");
+      probe(active.bundle, options.home);
+    }
   };
-  if (options.command === "use") verifyOwner();
-  const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
+  if (!options.setup && fs.existsSync(path.join(root, "configuring"))) throw new Error("incomplete setup; resume from verified release");
+  if (options.command === "use" && ports.executable && fs.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner differs; complete setup");
   let recovered = false;
+  if (state.adopting && options.command === "use") throw new Error("complete adoption with bootstrap or setup");
   if (state.adopting) {
     await finishAdoption(root, state, trackWriter);
     save(stateFile, state);
@@ -186,10 +267,20 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   if (state.pending) {
     const current = fs.realpathSync(path.join(root, "current"));
     if (current === state.pending.bundle) {
+      verifyOwner(state.pending);
+      if (!state.pending.installedRevision) {
+        delete state.installedRevision;
+        delete state.lastCheck;
+      }
       Object.assign(state, state.pending);
       delete state.recovery;
       delete state.checkRequested;
     } else if (current !== state.bundle) throw new Error("unrecognized current bundle; recovery requires inspection");
+    else if (state.runnerHash) {
+      verifyOwner(state);
+      verifyTree(root, state.pending);
+      state.prepared = state.pending;
+    }
     delete state.pending;
     delete state.attempt;
     save(stateFile, state);
@@ -200,6 +291,12 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     delete state.attempt;
     save(stateFile, state);
     recovered = true;
+  }
+  if (options.command === "bootstrap" && state.runnerHash) {
+    if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash) throw new Error("run setup from the installed release");
+    verifyTree(root, state);
+    verifyLinks(root, state.links, state);
+    if (fs.realpathSync(pointerPath) !== state.bundle || fs.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("installation changed before setup");
   }
   if (options.command === "bootstrap" && options.targets?.length) {
     const added: InstallationLink[] = [];
@@ -218,11 +315,38 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       save(stateFile, state);
     }
   }
+  if (options.setup && options.source && !state.runnerHash) {
+    if (state.pin && state.pin !== validateBundle(options.source)) throw new Error("existing release pin prevents migration");
+    if (fs.realpathSync(pointerPath) !== state.bundle) throw new Error("unexpected current bundle");
+    verifyLinks(root, state.links, state);
+    const staged = path.join(root, "bundles", randomUUID());
+    copyBundle(options.source, staged);
+    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(path.join(staged, RUNNER))) throw new Error("setup runner differs from source");
+    const runnerHash = probe(staged);
+    const prepared = path.join(root, randomUUID());
+    if (fs.readFileSync(entryPoint, "utf8") !== launcher) {
+      const legacy = "cdb4710b526c45736ba58756e65a6792a4d5adde1e9c3732b050290860b1c981";
+      if (digest(entryPoint) !== legacy) throw new Error("unknown maintenance owner; preserve it and inspect before migration");
+      fs.writeFileSync(prepared, launcher, { mode: 0o600 });
+      await exchangeInstallation(root, entryPoint, prepared, trackWriter);
+      if (digest(prepared) !== legacy) throw new Error("entry changed during migration; preserved at " + prepared);
+    }
+    state.pending = { tree: fingerprint(staged), runnerHash, advisories: [...(state.advisories ?? []), ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
+    save(stateFile, state);
+    switchBundle(root, staged);
+    verifyOwner(state.pending, false);
+    Object.assign(state, state.pending);
+    delete state.pending;
+    delete state.installedRevision;
+    state.checkRequested = true;
+    save(stateFile, state);
+  }
   const report = (status: string): MaintenanceResult => {
     const installed = state.pending && fs.realpathSync(path.join(root, "current")) === state.pending.bundle ? state.pending : state;
     return {
       ...result(status, installed.installedVersion),
-      restartRequired: false,
+      activation: "unverified",
+      ...(state.prepared ? { preparedVersion: state.prepared.installedVersion, instruction: "Close supervised sessions and retry use. If supervision is unknown, preview setup --supervised first." } : {}),
       installations: state.links,
       advisories: applicableAdvisories(installed, options.loadedVersion),
       ...(installed.installedRevision ? { installedRevision: installed.installedRevision } : {}),
@@ -237,14 +361,48 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     if (options.pin === "none") delete state.pin;
     else state.pin = options.pin;
     state.checkRequested = true;
+    delete state.prepared;
     save(stateFile, state);
   }
-  if (state.recovery && now < state.recovery.retryAt) return report("backoff");
+  function activate(candidate: Pending): MaintenanceResult {
+    verifyTree(root, candidate);
+    if (!state.supervised) return report("prepared");
+    const fd = admitWriter(root);
+    if (fd === undefined) return report("prepared");
+    try {
+      verifyOwner(state);
+      verifyTree(root, candidate);
+      if (probe(candidate.bundle, state.bindingsHash ? options.home : undefined) !== candidate.runnerHash) throw new Error("candidate changed");
+      state.pending = candidate;
+      delete state.prepared;
+      save(stateFile, state);
+      verifyOwner(state);
+      verifyTree(root, candidate);
+      switchBundle(root, candidate.bundle);
+      verifyOwner(candidate, false);
+      Object.assign(state, candidate);
+      delete state.pending;
+      delete state.recovery;
+      delete state.checkRequested;
+      save(stateFile, state);
+      return report("updated");
+    } finally { fs.closeSync(fd); }
+  }
+  let pause = true;
   try {
+    verifyOwner(state);
+    if (state.recovery && now < state.recovery.retryAt) {
+      const waiting = report("backoff");
+      if (state.recovery.paused) delete waiting.advisories;
+      return waiting;
+    }
+    if (state.prepared && now >= (state.prepared.lastCheck ?? 0) && now - (state.prepared.lastCheck ?? 0) < RELEASE_INTERVAL) return activate(state.prepared);
+    delete state.prepared;
     if (!state.checkRequested && state.lastCheck !== undefined && now - state.lastCheck < RELEASE_INTERVAL) return report("not-due");
     state.attempt = now;
     save(stateFile, state);
     const releases = ports.releases ?? githubReleases;
+    pause = false;
     const stable = (await releases.list()).filter((release) => release.published && !release.prerelease && isStableVersion(release.version));
     let selected = state.pin ? stable.find((release) => release.version === state.pin) : stable.sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!selected) throw new Error("no matching published stable release");
@@ -253,10 +411,16 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     const staged = path.join(root, "bundles", randomUUID());
     fs.mkdirSync(staged, { recursive: true });
     await releases.stage(selected, staged);
+    pause = true;
     if (validateBundle(staged) !== selected.version) throw new Error("release version mismatch");
     const advisories = readAdvisories(staged);
+    const tree = fingerprint(staged);
+    const runnerHash = probe(staged, state.bindingsHash ? options.home : undefined);
+    if (fingerprint(staged) !== tree) throw new Error("candidate changed during probe");
+    verifyOwner(state);
     if (selected.version === state.installedVersion || (!state.pin && compareVersions(selected.version, state.installedVersion) < 0)) {
-      const sameBundle = selected.version === state.installedVersion && SKILLS.every((name) => fingerprint(path.join(staged, "skills", name)) === fingerprint(path.join(state.bundle, "skills", name)));
+      const sameBundle = selected.version === state.installedVersion && runnerHash === state.runnerHash && SKILLS.every((name) => fingerprint(path.join(staged, "skills", name)) === fingerprint(path.join(state.bundle, "skills", name)));
+      if (selected.version === state.installedVersion && !sameBundle) throw new Error("release integrity mismatch at installed version");
       fs.rmSync(staged, { recursive: true, force: true });
       state.advisories = advisories;
       if (sameBundle) state.installedRevision = selected.revision;
@@ -267,29 +431,19 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       save(stateFile, state);
       return report("current");
     }
-    for (const link of state.links) {
-      const name = path.basename(link.target);
-      if (!fs.lstatSync(link.target).isSymbolicLink() || fs.readlinkSync(link.target) !== path.join(root, "current", "skills", name) || fingerprint(link.target) !== state.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
-    }
-    verifyOwner();
-    state.pending = { advisories, bundle: staged, installedVersion: selected.version, installedRevision: selected.revision, fingerprints: Object.fromEntries(SKILLS.map((name) => [name, fingerprint(path.join(staged, "skills", name))])), lastCheck: (ports.now ?? Date.now)() };
-    save(stateFile, state);
-    const pointer = path.join(root, `current.${randomUUID()}`);
-    fs.symlinkSync(staged, pointer);
-    fs.renameSync(pointer, path.join(root, "current"));
-    Object.assign(state, state.pending);
-    delete state.pending;
+    state.advisories = [...advisories, ...(state.advisories ?? []).filter(item => !advisories.some(known => known.id === item.id))];
+    state.prepared = { tree, runnerHash, advisories, bundle: staged, installedVersion: selected.version, installedRevision: selected.revision, fingerprints: skillHashes(staged), lastCheck: (ports.now ?? Date.now)() };
     delete state.attempt;
-    delete state.recovery;
-    delete state.checkRequested;
-    state.lastCheck = (ports.now ?? Date.now)();
     save(stateFile, state);
-    return report("updated");
+    return activate(state.prepared);
   } catch (error) {
     delete state.attempt;
     const attempts = Math.min((state.recovery?.attempts ?? 0) + 1, 10);
     state.recovery = { attempts, retryAt: now + Math.min(60_000 * 2 ** (attempts - 1), 21_600_000), error: error instanceof Error ? error.message : String(error) };
+    state.recovery.paused = pause || /integrity|unsafe|missing release|incomplete release/.test(state.recovery.error);
     save(stateFile, state);
-    return report("failed");
+    const failure = report("failed");
+    if (state.recovery.paused) delete failure.advisories;
+    return failure;
   }
 }

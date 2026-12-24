@@ -1,17 +1,23 @@
 import fs from "node:fs";
 import os from "node:os";
-import { runRuntime } from "./runtime.js";
-import { maintain, type MaintenanceOptions } from "./maintenance.js";
+import { ABI } from "./owner.js";
+import { runRuntime, checkProject, checkRouting } from "./runtime.js";
+import { inspectRelease, maintain, type MaintenanceOptions } from "./maintenance.js";
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
-  const ports = { executable: fs.readFileSync(process.argv[1]!) };
+  if (command === "--probe") {
+    if (args[0]) checkRouting(args[0]);
+    console.log(ABI);
+    return;
+  }
+  const ports = { executable: fs.readFileSync(__filename) };
   if (["setup", "route", "hook", "runtime-status"].includes(command ?? "")) {
     console.log(JSON.stringify(await runRuntime(command!, args, ports), null, 2));
     return;
   }
   if (command === "--help") {
-    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
+    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate] [--runtime codex|claude] [--supervised]\nmaintenance session -- CLIENT [ARGS...]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
     return;
   }
   if (command !== "bootstrap" && command !== "status" && command !== "use") throw new Error("expected bootstrap, status, or use; see --help");
@@ -27,6 +33,11 @@ async function main(): Promise<void> {
     else if (flag === "--loaded-version") options.loadedVersion = value;
     else throw new Error(`unknown option: ${flag}`);
   }
+  if (command === "status") {
+    console.log(JSON.stringify(inspectRelease(options.home, options.loadedVersion, Date.now()), null, 2));
+    return;
+  }
+  if (command === "use") checkProject(fs.realpathSync(options.home), process.cwd());
   const result = await maintain(options, ports);
   console.log(JSON.stringify(result, null, 2));
   if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;

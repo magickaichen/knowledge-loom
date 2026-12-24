@@ -2,6 +2,8 @@ import { isStableVersion } from "./version.js";
 import fs from "node:fs";
 import path from "node:path";
 import { unzipSync } from "fflate";
+import { createHash } from "node:crypto";
+import { INTERFACE, RUNNER } from "./owner.js";
 import { SKILLS } from "./bundle.js";
 
 export interface Release { version: string; revision: string; published: boolean; prerelease: boolean; }
@@ -12,7 +14,7 @@ export interface ReleaseSource {
 }
 const REPOSITORY = "magickaichen/knowledge-loom";
 async function download(url: string): Promise<Uint8Array> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000), headers: { Accept: "application/vnd.github+json" } });
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000), headers: { Accept: "application/vnd.github+json" } });
   if (!response.ok) throw new Error(`release request failed: HTTP ${response.status}`);
   if (!response.body) throw new Error("empty release response");
   const reader = response.body.getReader();
@@ -65,13 +67,25 @@ export const githubReleases: ReleaseSource = {
   async stage(release, destination) {
     if (!/^[a-f0-9]{40}$/.test(release.revision)) throw new Error("release must resolve to a specific revision");
     const prefix = `knowledge-loom-${release.revision}/`;
+    const include = (relative: string) => relative === INTERFACE || relative === RUNNER || relative === "package.json" || relative === "data-integrity-advisories.json" || SKILLS.some(name => relative.startsWith(`skills/${name}/`));
+    const commit = record(await json(`git/commits/${release.revision}`));
+    const tree = record(commit.tree).sha;
+    if (commit.sha !== release.revision || typeof tree !== "string" || !/^[a-f0-9]{40}$/.test(tree)) throw new Error("release tree mismatch");
+    const listing = record(await json(`git/trees/${tree}?recursive=1`));
+    if (listing.sha !== tree || listing.truncated !== false || !Array.isArray(listing.tree)) throw new Error("incomplete release tree");
+    const expected = new Map<string, string>();
+    for (const item of listing.tree) {
+      const entry = record(item);
+      if (typeof entry.path !== "string" || !include(entry.path) || entry.type === "tree") continue;
+      if (entry.type !== "blob" || !["100644", "100755"].includes(String(entry.mode)) || typeof entry.sha !== "string") throw new Error("unsafe release entry");
+      expected.set(entry.path, entry.sha);
+    }
     let expanded = 0;
     const files = unzipSync(await download(`https://codeload.github.com/${REPOSITORY}/zip/${release.revision}`), {
       filter(file) {
         if (!file.name.startsWith(prefix)) return false;
         const relative = file.name.slice(prefix.length);
-        const allowed = relative === "package.json" || relative === "data-integrity-advisories.json" || SKILLS.some((name) => relative.startsWith(`skills/${name}/`));
-        if (!allowed || file.name.endsWith("/")) return false;
+        if (!include(relative) || file.name.endsWith("/")) return false;
         if (relative.split("/").some((part) => part === ".." || part === "." || part.includes("\\"))) throw new Error("unsafe release path");
         expanded += file.originalSize;
         if (expanded > 64 * 1024 * 1024) throw new Error("expanded release exceeds 64 MiB");
@@ -79,10 +93,15 @@ export const githubReleases: ReleaseSource = {
       },
     });
     for (const [name, contents] of Object.entries(files)) {
-      const target = path.join(destination, name.slice(prefix.length));
+      const relative = name.slice(prefix.length);
+      const blob = createHash("sha1").update(`blob ${contents.length}\0`).update(contents).digest("hex");
+      if (expected.get(relative) !== blob) throw new Error(`release integrity mismatch: ${relative}`);
+      expected.delete(relative);
+      const target = path.join(destination, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, contents);
+      fs.writeFileSync(target, contents, { flag: "wx" });
       if (target.endsWith("/scripts/knowledge-loom.mjs")) fs.chmodSync(target, 0o755);
     }
+    if (expected.size) throw new Error("missing release files");
   },
 };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { zipSync, type Zippable } from "fflate";
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
@@ -19,7 +20,7 @@ function installationFiles(t: TestContext): { home: string; target: string; sour
 }
 async function bootstrapInstallation(t: TestContext): Promise<{ home: string; target: string }> {
   const installation = installationFiles(t);
-  await maintain({ command: "bootstrap", bootstrapRunner, ...installation, targets: [installation.target] });
+  await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, ...installation, targets: [installation.target] });
   return installation;
 }
 async function stageRelease(release: { version: string }, destination: string): Promise<void> {
@@ -28,7 +29,7 @@ async function stageRelease(release: { version: string }, destination: string): 
 
 test("explicit bootstrap keeps old skills usable through an external entry point", async (t) => {
   const { home, target, source } = installationFiles(t);
-  const result = await maintain({ command: "bootstrap", bootstrapRunner, home, source, targets: [target] });
+  const result = await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source, targets: [target] });
   assert.equal(result.status, "bootstrapped");
   assert.equal(result.installedVersion, "0.8.0");
   assert.equal(result.loadedVersion, "unknown");
@@ -101,7 +102,7 @@ test("local edits block the whole update while manager bookkeeping and other ski
   fs.writeFileSync(bookkeeping, '{"version":3,"skills":{"unrelated":{"hash":"keep"}}}');
   fs.mkdirSync(path.join(target, "unrelated"));
   fs.writeFileSync(path.join(target, "unrelated", "SKILL.md"), "keep");
-  await maintain({ command: "bootstrap", bootstrapRunner, home, source, targets: [target] });
+  await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source, targets: [target] });
   const edited = path.join(target, "use-knowledge-vault", "SKILL.md");
   fs.appendFileSync(edited, "\nLocal instruction\n");
   const ports = { releases: {
@@ -144,7 +145,7 @@ test("bootstrap resumes an interrupted adoption without losing originals", async
     if (String(args[1]).endsWith("/use-knowledge-vault")) throw new Error("interrupted adoption");
     return symlink(...args);
   });
-  await assert.rejects(maintain({ command: "bootstrap", bootstrapRunner, home, source, targets: [target] }), /interrupted adoption/);
+  await assert.rejects(maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source, targets: [target] }), /interrupted adoption/);
   for (const name of ["use-knowledge-vault", "init-knowledge-vault", "audit-knowledge-vault", "manage-current-focus"]) {
     assert.equal(fs.readFileSync(path.join(target, name, "SKILL.md"), "utf8"), fs.readFileSync(path.join(PACKAGE_ROOT, "skills", name, "SKILL.md"), "utf8"));
   }
@@ -172,11 +173,11 @@ test("explicit pins persist across callers and reject unpublished versions", asy
 test("old skill releases need no embedded update logic to bootstrap", async (t) => {
   const home = temporaryDirectory(t);
   const old = path.join(home, "old-release");
-  fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(old, "skills"), { recursive: true });
+  copyReleaseFixture(old, "0.1.0");
   fs.writeFileSync(path.join(old, "package.json"), '{"version":"0.1.0"}');
   const target = path.join(home, ".claude", "skills");
   fs.cpSync(path.join(old, "skills"), target, { recursive: true });
-  const result = await maintain({ command: "bootstrap", bootstrapRunner, home, source: old, targets: [target] });
+  const result = await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source: old, targets: [target] });
   assert.equal(result.installedVersion, "0.1.0");
   assert.equal(result.status, "bootstrapped");
 });
@@ -194,7 +195,7 @@ test("verified release advisories apply to known loaded versions without request
   } };
   const result = await maintain({ command: "use", home, loadedVersion: "0.8.0" }, ports);
   assert.equal(result.advisories?.[0]?.id, "fixture-advisory");
-  assert.equal(result.restartRequired, false);
+  assert.equal(result.activation, "unverified");
   assert.deepEqual((await maintain({ command: "status", home })).advisories, []);
 });
 
@@ -203,12 +204,12 @@ test("bootstrap detects linked installations and refuses plugin-owned caches", a
   const target = path.join(home, ".agents", "skills");
   fs.mkdirSync(target, { recursive: true });
   for (const name of ["use-knowledge-vault", "init-knowledge-vault", "audit-knowledge-vault", "manage-current-focus"]) fs.symlinkSync(path.join(PACKAGE_ROOT, "skills", name), path.join(target, name));
-  const result = await maintain({ command: "bootstrap", bootstrapRunner, home, source: PACKAGE_ROOT, targets: [target] });
+  const result = await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source: PACKAGE_ROOT, targets: [target] });
   assert.ok(result.installations?.every((installation) => installation.route === "symlink"));
   const pluginHome = temporaryDirectory(t);
   const plugin = path.join(pluginHome, ".codex", "plugins", "cache", "knowledge-loom", "skills");
   fs.cpSync(path.join(PACKAGE_ROOT, "skills"), plugin, { recursive: true });
-  await assert.rejects(maintain({ command: "bootstrap", bootstrapRunner, home: pluginHome, source: PACKAGE_ROOT, targets: [plugin] }), /plugin.*owner/);
+  await assert.rejects(maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home: pluginHome, source: PACKAGE_ROOT, targets: [plugin] }), /plugin.*owner/);
 });
 
 test("skills CLI ownership is detected and bookkeeping remains byte-identical after update", async (t) => {
@@ -216,7 +217,7 @@ test("skills CLI ownership is detected and bookkeeping remains byte-identical af
   const lockFile = path.join(home, "skills-lock.json");
   const contents = '{"version":1,"skills":{"use-knowledge-vault":{"source":"magickaichen/knowledge-loom","sourceType":"github","computedHash":"old"},"other":{"computedHash":"keep"}}}';
   fs.writeFileSync(lockFile, contents);
-  const bootstrap = await maintain({ command: "bootstrap", bootstrapRunner, home, source, targets: [target] });
+  const bootstrap = await maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source, targets: [target] });
   assert.equal(bootstrap.installations?.find((item) => item.target.endsWith("use-knowledge-vault"))?.route, "skills-cli");
   const updated = await maintain({ command: "use", home }, { releases: {
     async list() { return [{ version: "0.9.0", revision: "a".repeat(40), published: true, prerelease: false }]; },
@@ -263,7 +264,7 @@ test("an incomplete staged release cannot replace the usable bundle", async (t) 
     async list() { return [{ version: "0.9.0", revision: "a".repeat(40), published: true, prerelease: false }]; },
     async stage(release: { version: string }, destination: string) {
       await stageRelease(release, destination);
-      fs.rmSync(path.join(destination, "skills", "init-knowledge-vault", "references", "governed", "contract-schema.md"));
+      fs.rmSync(path.join(destination, "skills", "init-knowledge-vault", "references", "managed", "contract-schema.md"));
     },
   } });
   assert.equal(failed.status, "failed");
@@ -283,6 +284,7 @@ test("public use downloads a published GitHub release by its resolved immutable 
     }
   };
   visit(path.join(PACKAGE_ROOT, "skills"));
+  visit(path.join(PACKAGE_ROOT, "managed"));
   const archive = zipSync(files);
   const requested: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
@@ -295,13 +297,18 @@ test("public use downloads a published GitHub release by its resolved immutable 
     ]);
     if (url.endsWith("git/ref/tags/v0.9.0")) return Response.json({ object: { type: "tag", sha: "e".repeat(40) } });
     if (url.endsWith(`git/tags/${"e".repeat(40)}`)) return Response.json({ object: { type: "commit", sha: revision } });
+    if (url.endsWith(`git/commits/${revision}`)) return Response.json({ sha: revision, tree: { sha: revision } });
+    if (url.endsWith(`git/trees/${revision}?recursive=1`)) return Response.json({ sha: revision, truncated: false, tree: Object.entries(files).map(([name, value]) => {
+      const bytes = value as Buffer;
+      return { path: name.slice(prefix.length), type: "blob", mode: "100644", sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") };
+    }) });
     if (url === `https://codeload.github.com/magickaichen/knowledge-loom/zip/${revision}`) return new Response(new Uint8Array(archive));
     throw new Error(`unexpected URL: ${url}`);
   });
   const result = await maintain({ command: "use", home });
   assert.equal(result.status, "updated", result.recovery?.error ?? "release should install");
   assert.equal(result.installedRevision, revision);
-  assert.equal(requested.length, 4);
+  assert.equal(requested.length, 6);
 });
 
 test("a pinned current release still supplies verified advisories on due use", async (t) => {
@@ -327,7 +334,7 @@ test("interruption after one adoption exchange retains all four original skills"
     if (String(args[1]).endsWith("/init-knowledge-vault")) throw new Error("interrupted after first exchange");
     return symlink(...args);
   });
-  await assert.rejects(maintain({ command: "bootstrap", bootstrapRunner, home, source, targets: [target] }), /interrupted after/);
+  await assert.rejects(maintain({ command: "bootstrap", supervised: true, bootstrapRunner, home, source, targets: [target] }), /interrupted after/);
   assert.ok(fs.lstatSync(path.join(target, "use-knowledge-vault")).isSymbolicLink());
   for (const name of ["use-knowledge-vault", "init-knowledge-vault", "audit-knowledge-vault", "manage-current-focus"]) {
     assert.equal(fs.readFileSync(path.join(target, name, "SKILL.md"), "utf8"), fs.readFileSync(path.join(PACKAGE_ROOT, "skills", name, "SKILL.md"), "utf8"));
@@ -340,7 +347,8 @@ test("governed bundles cannot pass the 0.10.1 updater's mandatory schema check",
   for (const name of ["init-knowledge-vault", "audit-knowledge-vault"]) {
     const root = path.join(PACKAGE_ROOT, "skills", name);
     assert.equal(fs.existsSync(path.join(root, "references/contract-schema.md")), false);
-    const schema = "references/governed/contract-schema.md";
+    assert.equal(fs.existsSync(path.join(root, "references/governed/contract-schema.md")), false);
+    const schema = "references/managed/contract-schema.md";
     assert.ok(fs.readFileSync(path.join(root, "SKILL.md"), "utf8").includes(schema));
     assert.deepEqual(fs.readFileSync(path.join(root, schema)), fs.readFileSync(path.join(PACKAGE_ROOT, "references/contract-schema.md")));
   }

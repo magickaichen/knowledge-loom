@@ -19,7 +19,7 @@ npx skills@latest add magickaichen/knowledge-loom
 Install one skill independently or select **Knowledge Loom** for all four skills, then choose your agent. Update with `npx skills update`,
 or explicitly [bootstrap weekly stable release maintenance](docs/release-maintenance.md) outside the
 installed skills. Release publication alone does not upgrade existing devices.
-For managed v0.11.0 upgrades, [replace the external owner before updating skills](docs/runtime-maintenance.md#upgrade-from-0101).
+For v0.12.0, [migrate the managed installation once](docs/runtime-maintenance.md#managed-installation). Use supervised sessions for unattended activation.
 Use `resolve --id ID` or `resolve ./path` to disambiguate names. Before ordinary access or sync,
 follow the [governance gate](references/protocol.md#prepare-inbound-access).
 

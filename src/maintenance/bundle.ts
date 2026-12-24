@@ -1,4 +1,5 @@
-import { compareVersions, isStableVersion } from "./version.js";
+import { INTERFACE, RUNNER } from "./owner.js";
+import { isStableVersion } from "./version.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -31,14 +32,10 @@ export function validateBundle(root: string): string {
     fingerprint(skill);
     const requiredFiles = ["licenses/yaml.txt"];
     if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
-      // 0.10.1 requires the old path before switching current. Never ship both layouts.
-      const legacy = "references/contract-schema.md";
-      const governed = "references/governed/contract-schema.md";
-      const hasLegacy = fs.existsSync(path.join(skill, legacy));
-      if (hasLegacy && (compareVersions(manifest.version, "0.11.0") >= 0 || fs.existsSync(path.join(skill, governed)))) {
-        throw new Error("incompatible legacy contract schema layout");
+      for (const legacy of ["references/contract-schema.md", "references/governed/contract-schema.md"]) {
+        if (fs.existsSync(path.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
       }
-      requiredFiles.push(hasLegacy ? legacy : governed);
+      requiredFiles.push("references/managed/contract-schema.md");
     }
     for (const required of requiredFiles) {
       if (!fs.statSync(path.join(skill, required)).isFile()) throw new Error(`missing bundle file: ${required}`);
@@ -59,6 +56,10 @@ export function copyBundle(source: string, destination: string): void {
   fs.mkdirSync(destination, { recursive: true });
   fs.copyFileSync(path.join(source, "package.json"), path.join(destination, "package.json"));
   for (const name of SKILLS) fs.cpSync(path.join(source, "skills", name), path.join(destination, "skills", name), { recursive: true });
+  fs.mkdirSync(path.join(destination, "managed"), { recursive: true });
+  fs.copyFileSync(path.join(source, INTERFACE), path.join(destination, INTERFACE));
+  fs.copyFileSync(path.join(source, RUNNER), path.join(destination, RUNNER));
+  if (fs.existsSync(path.join(source, "data-integrity-advisories.json"))) fs.copyFileSync(path.join(source, "data-integrity-advisories.json"), path.join(destination, "data-integrity-advisories.json"));
   validateBundle(destination);
 }
 

@@ -26,6 +26,7 @@ export function copyFixture(name: string, destination: string): string {
 /** Synthetic release metadata keeps upgrade scenarios independent of the shipping version. */
 export function copyReleaseFixture(destination: string, version: string): string {
   fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(destination, "skills"), { recursive: true });
+  fs.cpSync(path.join(PACKAGE_ROOT, "managed"), path.join(destination, "managed"), { recursive: true });
   fs.writeFileSync(path.join(destination, "package.json"), JSON.stringify({ version }));
   return destination;
 }
@@ -46,6 +47,8 @@ export function governed(root: string, operation = "access", registry?: string, 
 }
 
 export function routed(home: string, root: string, runtime = "codex", operation = "access", resolution?: string): string[] {
+  const pointer = path.join(home, ".local/share/knowledge-loom/current");
+  const prefix = fs.existsSync(pointer) ? runtime + "/" + path.basename(fs.realpathSync(pointer)) : runtime;
   return ["--home", home, "--runtime", runtime, "--operation", operation,
-    ...governed(root, operation, path.join(home, ".config/knowledge-vault/registry.yaml"), runtime, resolution)];
+    ...governed(root, operation, path.join(home, ".config/knowledge-vault/registry.yaml"), prefix, resolution)];
 }
