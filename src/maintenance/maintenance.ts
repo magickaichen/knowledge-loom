@@ -196,7 +196,8 @@ export function inspectRelease(home: string, loadedVersion: string | undefined, 
   if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
   if (state.pending || fs.existsSync(path.join(root, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
   verifyTree(root, installed);
-  if (state.bindingsHash && digest(path.join(root, "runtimes.json")) !== state.bindingsHash) throw new Error("runtime ownership changed");
+  const receipt = path.join(root, "runtimes.json");
+  if ((state.bindingsHash || fs.existsSync(receipt)) && digest(receipt) !== state.bindingsHash) throw new Error("runtime ownership changed");
   if ((fs.lstatSync(base.entryPoint).mode & 0o777) !== 0o600 || fs.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
   verifyLinks(root, state.links, installed);
   const checked = installed.lastCheck;

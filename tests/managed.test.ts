@@ -311,22 +311,22 @@ test("only an explicit peer runtime accepts inert project preferences", async t 
   const cwd = copyFixture("single-proactive", path.join(home, "vault"));
   const setHost = hostSessions(t);
   const local = path.join(cwd, ".claude/settings.local.json");
-  const config = path.join(cwd, ".codex/config.toml");
-  for (const file of [local, config]) fs.mkdirSync(path.dirname(file));
-  for (const [file, contents, peer, owner] of [
-    [local, '{"permissions":{"allow":["Bash(echo fixture)","Read(./notes/*)","WebSearch","Skill(example)","Agent(example)","WebFetch(domain:example.com)","mcp__example__list_items"]}}', "codex", "claude"],
-    [local, '{}', "codex", "claude"],
-    [local, '{ "language": "Japanese" }\n', "codex", "claude"],
-    [config, "# no settings\n", "claude", "codex"],
-  ] as const) {
-    fs.writeFileSync(file, contents);
+  fs.mkdirSync(path.dirname(local));
+  const peer = "codex";
+  const owner = "claude";
+  for (const contents of [
+    '{"permissions":{"allow":["Bash(echo fixture)","Read(./notes/*)","WebSearch","Skill(example)","Agent(example)","WebFetch(domain:example.com)","mcp__example__list_items"]}}',
+    '{}',
+    '{ "language": "Japanese" }\n',
+  ]) {
+    fs.writeFileSync(local, contents);
     const args = ["--home", home, "--runtime", peer];
     setHost();
     await assert.rejects(runRuntime("route", args, { cwd }), /override/);
     setHost(owner);
     await assert.rejects(runRuntime("route", args, { cwd }), /override/);
     setHost(peer);
-    process.env[peer === "codex" ? "CLAUDE_CODE_SESSION_ID" : "CODEX_THREAD_ID"] = "conflict";
+    process.env.CLAUDE_CODE_SESSION_ID = "conflict";
     await assert.rejects(runRuntime("route", args, { cwd }), /override/);
     setHost(peer);
     await assert.rejects(runRuntime("hook", args, { hookInput: { cwd, hook_event_name: "SessionStart", session_id: "conflict" } }), /override/);
@@ -350,8 +350,57 @@ test("only an explicit peer runtime accepts inert project preferences", async t 
     }
     const session = spawnSync(process.execPath, [entry, "session", "--read-only", "--", process.execPath, "-v"], { cwd, env, encoding: "utf8" });
     assert.match(session.stderr, /Session paused/);
-    assert.equal(fs.readFileSync(file, "utf8"), contents);
-    fs.unlinkSync(file);
+    assert.equal(fs.readFileSync(local, "utf8"), contents);
+    fs.unlinkSync(local);
+  }
+});
+
+test("Codex peer settings require intact bindings, skill files and links at every entry", async t => {
+  const { home, root, current, setup } = fixture(t);
+  setup();
+  hostSessions(t)("codex");
+  const cwd = copyFixture("single-proactive", path.join(home, "vault"));
+  fs.mkdirSync(path.join(cwd, ".claude"));
+  fs.writeFileSync(path.join(cwd, ".claude/settings.local.json"), '{"permissions":{"allow":["Read"]}}');
+  const args = ["--home", home, "--runtime", "codex"];
+  const entries = [
+    () => runRuntime("runtime-status", args, { cwd }),
+    ...["skill", "project"].map(mode => () => runRuntime("route", [...args, "--mode", mode], { cwd })),
+    ...["SessionStart", "UserPromptSubmit"].map(hook_event_name => () =>
+      runRuntime("hook", args, { hookInput: { cwd, hook_event_name } })),
+  ];
+  for (const invoke of entries) await invoke();
+  const state = path.join(root, "state.json");
+  const before = fs.readFileSync(state, "utf8");
+  for (const bindingsHash of [undefined, "wrong"]) {
+    fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(before), bindingsHash }));
+    for (const invoke of entries) await assert.rejects(invoke(), /ownership changed/);
+  }
+  fs.writeFileSync(state, before);
+  const skill = path.join(current(), "skills", SKILLS[0], "SKILL.md");
+  const original = fs.readFileSync(skill);
+  fs.appendFileSync(skill, "changed");
+  for (const invoke of entries) await assert.rejects(invoke(), /local modification/);
+  fs.writeFileSync(skill, original);
+  const link = path.join(home, ".agents/skills", SKILLS[0]);
+  fs.unlinkSync(link);
+  fs.symlinkSync(path.dirname(skill), link);
+  for (const invoke of entries) await assert.rejects(invoke(), /local modification/);
+});
+
+test("Claude rejects empty and comment-only project config", async t => {
+  const { home, setup } = fixture(t);
+  setup();
+  hostSessions(t)("claude");
+  const cwd = path.join(home, "project");
+  fs.mkdirSync(path.join(cwd, ".codex"), { recursive: true });
+  for (const text of ["", "# no settings\n"]) {
+    fs.writeFileSync(path.join(cwd, ".codex/config.toml"), text);
+    for (const command of ["route", "runtime-status", "hook"]) {
+      await assert.rejects(runRuntime(command, ["--home", home, "--runtime", "claude"], {
+        cwd, hookInput: { cwd, hook_event_name: "SessionStart" },
+      }), /project override/);
+    }
   }
 });
 
@@ -634,7 +683,6 @@ test("Claude ignores unrelated tools before checking project overrides and denie
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
   for (const cwd of [plain, vault]) {
     fs.mkdirSync(path.join(cwd, ".codex"), { recursive: true });
-    fs.writeFileSync(path.join(cwd, ".codex/config.toml"), "# unrelated project config\n");
   }
   const ordinary = path.join(plain, "ordinary.txt");
   fs.writeFileSync(ordinary, "sample");
@@ -649,7 +697,7 @@ test("Claude ignores unrelated tools before checking project overrides and denie
   for (const skill of ["unrelated-skill", "use-knowledge-vault-extra"]) assert.deepEqual(await invoke(plain, "Skill", { skill }), {});
   assert.match(JSON.stringify(await invoke(vault, "Read", { file_path: "INDEX.md" })), /additionalContext/);
   assert.match(JSON.stringify(await invoke(plain, "Skill", { skill: SKILLS[0]! })), /additionalContext/);
-  for (const cwd of [plain, vault]) fs.writeFileSync(path.join(cwd, ".codex/config.toml"), "[features]\nhooks = false\n");
+  for (const cwd of [plain, vault]) fs.writeFileSync(path.join(cwd, ".codex/config.toml"), "# unrelated project config\n");
   for (const skill of SKILLS) assert.match(JSON.stringify(await invoke(plain, "Skill", { skill })), /"permissionDecision":"deny"/);
   for (const file_path of ["INDEX.md", path.join(plain, "in")]) {
     assert.match(JSON.stringify(await invoke(vault, "Read", { file_path })), /"permissionDecision":"deny"/);
@@ -872,11 +920,11 @@ require("node:module").syncBuiltinESMExports();
   assert.equal(setup.status, 0, setup.stderr);
   const snapshot = () => fs.readFileSync(path.join(root, "state.json"), "utf8");
   const state = () => JSON.parse(snapshot());
-  const start = (runtime: string, wrapped = false, observe = false) => spawnSync(process.execPath,
+  const start = (runtime: string, wrapped = false, observe = false, cwd = home) => spawnSync(process.execPath,
     [...(wrapped ? [entry, "session", "--read-only", "--", process.execPath] : []),
       entry, "hook", "--home", home, "--runtime", runtime, ...(observe ? ["--operation", "read-only"] : [])],
     { env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, timeout: 20000, encoding: "utf8",
-      input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }) });
+      input: JSON.stringify({ hook_event_name: "SessionStart", cwd }) });
   const until = async (condition: () => boolean) => {
     const deadline = Date.now() + 45000;
     while (!condition()) {
@@ -886,6 +934,27 @@ require("node:module").syncBuiltinESMExports();
   };
   return { ...f, state, start, snapshot, until };
 }
+
+test("native startup requests one job only without peer settings", t => {
+  hostSessions(t)("codex");
+  const { home, start } = nativeFixture(t, `
+const spawn = cp.spawn;
+cp.spawn = (cmd, args, ...rest) => {
+  if (!args.includes("--after-start")) return spawn(cmd, args, ...rest);
+  console.error("native job requested");
+  return { on() {}, unref() {} };
+};
+`);
+  const cwd = path.join(home, "project");
+  fs.mkdirSync(path.join(cwd, ".claude"), { recursive: true });
+  for (const expected of [1, 0]) {
+    if (!expected) fs.writeFileSync(path.join(cwd, ".claude/settings.local.json"), '{"permissions":{"allow":["Read"]}}');
+    const result = start("codex", false, false, cwd);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.hookEventName, "SessionStart");
+    assert.equal(result.stderr.match(/native job requested/g)?.length ?? 0, expected);
+  }
+});
 
 test("both read-only clients inherit the session boundary and start no native job", async t => {
   const { home, start, snapshot } = nativeFixture(t);

@@ -9237,7 +9237,8 @@ function inspectRelease(home, loadedVersion, now) {
   if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
   if (state.pending || import_node_fs11.default.existsSync(import_node_path9.default.join(root2, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
   verifyTree(root2, installed);
-  if (state.bindingsHash && digest(import_node_path9.default.join(root2, "runtimes.json")) !== state.bindingsHash) throw new Error("runtime ownership changed");
+  const receipt = import_node_path9.default.join(root2, "runtimes.json");
+  if ((state.bindingsHash || import_node_fs11.default.existsSync(receipt)) && digest(receipt) !== state.bindingsHash) throw new Error("runtime ownership changed");
   if ((import_node_fs11.default.lstatSync(base.entryPoint).mode & 511) !== 384 || import_node_fs11.default.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
   verifyLinks(root2, state.links, installed);
   const checked = installed.lastCheck;
@@ -10688,15 +10689,10 @@ function clients(home, selected) {
   if (!Array.isArray(stored) || !stored.length || stored.some((key) => key !== "codex" && key !== "claude") || selected && !stored.includes(selected)) throw new Error("runtime ownership changed; migration required");
   return stored;
 }
-function projectRuntime(options, event) {
-  const { selected, session } = options;
-  if (!selected || session !== void 0 && !session.startsWith(selected + "/")) return;
-  const { CODEX_THREAD_ID, CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID, CLAUDECODE } = process.env;
-  const id = selected === "codex" ? CODEX_THREAD_ID : CLAUDE_CODE_SESSION_ID;
-  if (!id || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id)) return;
-  if (selected === "codex" ? CLAUDE_CODE_SESSION_ID !== void 0 || CLAUDECODE !== void 0 || CODEX_SESSION_ID !== void 0 && CODEX_SESSION_ID !== id : CODEX_THREAD_ID !== void 0 || CODEX_SESSION_ID !== void 0) return;
-  if (event?.session_id !== void 0 && event.session_id !== id) return;
-  return selected;
+function codexSession(options, event) {
+  if (options.selected !== "codex" || options.session !== void 0 && !options.session.startsWith("codex/")) return false;
+  const { CODEX_THREAD_ID: id, CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID, CLAUDECODE } = process.env;
+  return !!id && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id) && CLAUDE_CODE_SESSION_ID === void 0 && CLAUDECODE === void 0 && (CODEX_SESSION_ID === void 0 || CODEX_SESSION_ID === id) && (event?.session_id === void 0 || event.session_id === id);
 }
 function passiveToolRule(rule) {
   if (typeof rule !== "string" || /[\x00-\x1f\x7f\p{Cs}]/u.test(rule)) return false;
@@ -10732,7 +10728,7 @@ function passiveClaudeSettings(text) {
   const rules = data.permissions.allow;
   return Array.isArray(rules) && rules.every(passiveToolRule);
 }
-function checkPeerPreference(file, info, runtime) {
+function checkPeerPreference(file, info) {
   const reject = (category) => {
     throw new Error(`unverified project override (${category}); review ${file}`);
   };
@@ -10745,14 +10741,12 @@ function checkPeerPreference(file, info, runtime) {
     const bytes = Buffer.alloc(info.size + 1);
     if (import_node_fs16.default.readSync(fd2, bytes, 0, bytes.length, 0) !== info.size || import_node_fs16.default.fstatSync(fd2).ctimeMs !== info.ctimeMs) reject("file changed");
     const text = bytes.toString("utf8", 0, info.size);
-    if (runtime === "claude") {
-      if (!text.split(/\r?\n/).every((line) => /^[ \t]*(?:#[\t -~]*)?$/.test(line))) reject("Codex settings");
-    } else if (!passiveClaudeSettings(text)) reject("other or invalid settings");
+    if (!passiveClaudeSettings(text)) reject("other or invalid settings");
   } finally {
     import_node_fs16.default.closeSync(fd2);
   }
 }
-function checkProject(home, cwd, runtime) {
+function checkProject(home, cwd, codex = false) {
   let peerPreference = false;
   let directory = import_node_fs16.default.realpathSync(cwd);
   while (directory !== home && directory !== import_node_path14.default.dirname(directory)) {
@@ -10760,8 +10754,8 @@ function checkProject(home, cwd, runtime) {
       const file = import_node_path14.default.join(directory, relative);
       const info = import_node_fs16.default.lstatSync(file, { throwIfNoEntry: false });
       if (!info) continue;
-      if (runtime === "codex" && relative === ".claude/settings.local.json" || runtime === "claude" && relative === ".codex/config.toml") {
-        checkPeerPreference(file, info, runtime);
+      if (codex && relative === ".claude/settings.local.json") {
+        checkPeerPreference(file, info);
         peerPreference = true;
       } else throw new Error("unverified project override; review " + file);
     }
@@ -10943,21 +10937,23 @@ async function setup(options, check2, trackWriter) {
 async function route(options, ports, releaseOnly = false) {
   if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
-  const peerPreference = checkScope(options, context.cwd, isUnknownRecord(ports.hookInput) ? ports.hookInput : void 0);
+  const pointer = import_node_path14.default.join(root(options.home), "current");
+  const generation = () => import_node_fs16.default.lstatSync(pointer, { throwIfNoEntry: false, bigint: true })?.ctimeNs;
+  const initial = generation();
+  const inspect = () => inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)());
+  const peerRelease = checkScope(options, context.cwd, inspect, isUnknownRecord(ports.hookInput) ? ports.hookInput : void 0);
   const vault = releaseOnly ? void 0 : options.id ? resolveId(options.id, context.registryPath) : options.selector ? resolveVault(options.selector, context) : resolveApplicableVault(context);
   if (!vault && options.mode === "project") return { release: { status: "not-applicable" }, vault: { status: "not-applicable" } };
   if (vault) validateAuthority(vault);
   const readOnly = options.operation === "read-only";
   const scope = { ...options, registry: context.registryPath };
-  const pointer = import_node_path14.default.join(root(options.home), "current");
-  const generation = () => import_node_fs16.default.lstatSync(pointer, { throwIfNoEntry: false, bigint: true })?.ctimeNs;
-  const initial = generation();
   const pinned = initial ? import_node_fs16.default.realpathSync(pointer) : void 0;
   const id = pinned && import_node_path14.default.basename(pinned);
   const routing = instructions(options.home, options.runtime);
   if (!readOnly) {
-    if (pinned && options.loadedVersion && options.loadedVersion !== inspectRelease(options.home, void 0, Date.now()).installedVersion) {
-      return { runtime: options.runtime, release: inspectRelease(options.home, options.loadedVersion, Date.now()), vault: { status: "governance-required" }, instruction: "Reload the pinned generation before continuing." };
+    const loaded = pinned && options.loadedVersion ? peerRelease ?? inspect() : void 0;
+    if (loaded && options.loadedVersion !== loaded.installedVersion) {
+      return { runtime: options.runtime, release: loaded, vault: { status: "governance-required" }, instruction: "Reload the pinned generation before continuing." };
     }
     if (!vault || !options.session?.startsWith(options.runtime + "/") || !options.session.slice(options.runtime.length + 1).trim()) {
       throw new Error("governed route requires a selected vault and --session runtime/nonce");
@@ -10968,10 +10964,9 @@ async function route(options, ports, releaseOnly = false) {
       throw new Error("installed release changed since governance review");
     }
   }
-  const inspect = () => inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)());
-  if (readOnly || !vault) return operate(inspect());
+  if (readOnly || !vault) return operate(peerRelease ?? inspect());
   const changed = (release) => ({ runtime: options.runtime, release, vault: { root: vault.root, status: "governance-required" } });
-  const maintenance = peerPreference ? { ...ports, deferActivation: true } : ports;
+  const maintenance = peerRelease ? { ...ports, deferActivation: true } : ports;
   return withInstallation({ command: "use", home: options.home, ...options.loadedVersion ? { loadedVersion: options.loadedVersion } : {} }, maintenance, async (check2) => {
     if (generation() !== initial) return changed(inspect());
     requireGovernance(loadVault(vault.root), options.operation, scope);
@@ -11026,16 +11021,18 @@ function previewSetup(options) {
     changes: changes.map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after }))
   };
 }
-function checkScope(options, cwd, event) {
+function checkScope(options, cwd, inspect, event) {
   const { home } = options;
   const receipt = import_node_path14.default.join(root(home), "runtimes.json");
   const managed = import_node_fs16.default.existsSync(receipt);
-  const peerPreference = checkProject(home, cwd, managed ? projectRuntime(options, event) : void 0);
-  if (managed) {
-    if (digest(receipt) !== record2(import_node_path14.default.join(root(home), "state.json")).bindingsHash) throw new Error("runtime ownership changed");
-    checkRouting(home);
+  const peerPreference = checkProject(home, cwd, managed && codexSession(options, event));
+  if (!managed) return;
+  const release = peerPreference ? inspect() : void 0;
+  if (release ? release.status !== "read-only" : digest(receipt) !== record2(import_node_path14.default.join(root(home), "state.json")).bindingsHash) {
+    throw new Error("runtime ownership changed");
   }
-  return peerPreference;
+  checkRouting(home);
+  return release;
 }
 async function toolHook(input, options, ports) {
   if (options.runtime !== "claude" || !isUnknownRecord(input.tool_input)) return {};
@@ -11128,7 +11125,7 @@ async function runRuntime(command2, args, ports = {}) {
     if (installed.status === "read-only") {
       checkRouting(options.home);
       clients(options.home, options.selected);
-      checkProject(options.home, ports.cwd ?? process.cwd(), projectRuntime(options));
+      checkProject(options.home, ports.cwd ?? process.cwd(), codexSession(options));
     }
     const configured = installed.status === "read-only";
     const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record2(import_node_path14.default.join(root(options.home), "runtimes.json")).automatic === true;
@@ -11167,12 +11164,13 @@ async function runRuntime(command2, args, ports = {}) {
     if (isUnknownRecord(input) && input.hook_event_name === "PreToolUse") return toolHook(input, options, ports);
     if (!isUnknownRecord(input) || !NOTICE_EVENTS.some((event) => event === input.hook_event_name)) return {};
     const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
-    const peerPreference = checkScope(options, cwd, input);
+    const inspect = () => inspectRelease(options.home, void 0, Date.now());
+    const peerRelease = checkScope(options, cwd, inspect, input);
     const notice = applicabilityNotice(cwd, registryPath(options));
     if (input.hook_event_name === "UserPromptSubmit") return notice ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } } : {};
     const registration = import_node_path14.default.join(root(options.home), "runtimes.json");
-    if (!peerPreference && process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && import_node_fs16.default.existsSync(registration) && record2(registration).native === true) {
-      const installed = inspectRelease(options.home, void 0, Date.now());
+    if (!peerRelease && process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && import_node_fs16.default.existsSync(registration) && record2(registration).native === true) {
+      const installed = inspect();
       if ("skillRoot" in installed && installed.skillRoot && (installed.freshness !== "cached" || installed.preparedVersion)) {
         const job = (0, import_node_child_process11.spawn)(process.execPath, [
           import_node_path14.default.resolve(installed.skillRoot, "../managed/maintenance.cjs"),

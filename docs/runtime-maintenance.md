@@ -10,8 +10,9 @@ signals. They cannot authenticate a process that controls its own environment.
 For Codex, a private project `.claude/settings.local.json` may contain an empty object,
 a simple language preference or only Claude allow rules for recognized tools,
 with or without arguments. Codex does not load those rules. Loom never executes them or imports
-their permissions. Claude still stops at the same file. For Claude, a project
-`.codex/config.toml` may contain blank lines and ASCII comments only. Other settings,
+their permissions. The exception requires an intact installation, skill links and
+registration. Claude still stops at all checked project settings, including empty
+or comment-only `.codex/config.toml` files. Other settings,
 hooks, shared skill overrides and unsafe files still stop the operation. Loom defers
 shared activation and skips native startup maintenance when it accepts a peer setting.
 The `session` wrapper and standalone `use` check both clients.
