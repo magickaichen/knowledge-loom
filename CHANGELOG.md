@@ -3,7 +3,7 @@
 ## v0.12.1
 
 - Preserve hook positions and compare command decisions and overlapping scopes. Formatting, unrelated TOML preferences and moving past disjoint tool matchers no longer invalidate routing.
-- [Recover a 0.12.0 installation](docs/runtime-maintenance.md#upgrade-from-0120) with the independent release installer. Native clients can separately opt in to bounded, startup-triggered patch maintenance. Existing installs retain manual maintenance until authorized.
+- [Recover a 0.12.0 installation](docs/runtime-maintenance.md#upgrade-from-0120) with the independent release installer. Native clients can separately opt in to startup-triggered patch maintenance. A pending job waits for readers and can resume at the next authorized startup after interruption. Read-only sessions never schedule maintenance. Existing installs retain manual maintenance until authorized.
 
 ## v0.12.0
 

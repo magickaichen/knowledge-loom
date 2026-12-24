@@ -260,8 +260,11 @@ contract and all instruction roots before retrying. On `integrated`, reread gove
 Run the route at every actual access, including later accesses in a continuing session. The shared
 coordinator performs at most one due release observation per elapsed seven days and a vault check
 per elapsed 24 hours. Failed observations retain their own bounded backoff. Ordinary conversation,
-SessionStart, UserPromptSubmit, and unrelated hook events make no Knowledge Loom maintenance network
-calls. Runtime telemetry, model requests, and plugin-manager traffic are separate from maintenance.
+UserPromptSubmit and unrelated events make no Knowledge Loom maintenance network calls.
+SessionStart can launch a separate job only with native maintenance authorization.
+A session started with `session --read-only` propagates `KNOWLEDGE_LOOM_READ_ONLY=1`
+to its descendants. Preserve this variable through the client and hook environment.
+Those hooks skip release checks and recovery even with native maintenance enabled. Runtime telemetry, model requests, and plugin-manager traffic are separate from maintenance.
 
 For `sync.mode: git-remote-push`, after an authorized audited focused commit, call the route with
 `--operation sync`. A rejected push reaches immediate reconciliation despite today's access cache.

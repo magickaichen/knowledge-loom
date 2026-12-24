@@ -626,7 +626,7 @@ test("native startup stages while busy, retries without a second event and respe
   fs.appendFileSync(stub, `
 const cp=require("node:child_process"), original=cp.spawnSync;
 cp.spawnSync=(cmd,...args)=>cmd!=="/bin/ps"?original(cmd,...args):{
- status:0,stderr:"",stdout:process.pid+" node node\\n"+(fs.existsSync(__dirname+"/busy")?"42 Claude Claude --chrome-native-host\\n":"")
+ status:0,stderr:"",stdout:process.pid+" node node\\n"+(fs.existsSync(__dirname+"/busy")?"42 Claude Claude --chrome-native-host\\n43 node knowledge-loom.mjs\\n":"")
 };
 const timers=require("node:timers/promises"),wait=timers.setTimeout;
 timers.setTimeout=(ms,...args)=>wait(ms===15000?150:ms,...args);
@@ -697,4 +697,130 @@ require("node:module").syncBuiltinESMExports();
     assert.equal(current(), original);
     assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
   }
+});
+
+function nativeFixture(t: TestContext, extra = "") {
+  const f = fixture(t);
+  const { home, env, root, entry, call } = f;
+  const stub = publish(home, true, "patch");
+  fs.appendFileSync(stub, `
+const cp=require("node:child_process"), original=cp.spawnSync;
+let scans=0;
+cp.spawnSync=(cmd,...args)=>{
+  if(cmd!=="/bin/ps")return original(cmd,...args);
+  ++scans;
+  if(process.argv.includes("--after-start"))fs.appendFileSync(__dirname+"/scans",".");
+  return {status:0,stderr:"",stdout:process.pid+" node node\\n42 Orca Orca app-server\\n43 Claude Claude --chrome-native-host"};
+};
+const timers=require("node:timers/promises"), wait=timers.setTimeout;
+timers.setTimeout=(ms,...args)=>wait(ms===15000?1:ms,...args);
+if(process.argv.includes("--after-start"))fs.appendFileSync(__dirname+"/jobs",".");
+${extra}
+require("node:module").syncBuiltinESMExports();
+`);
+  const setup = call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--native-maintain", "--apply");
+  assert.equal(setup.status, 0, setup.stderr);
+  const snapshot = () => fs.readFileSync(path.join(root, "state.json"), "utf8");
+  const state = () => JSON.parse(snapshot());
+  const start = (runtime: string, wrapped = false, observe = false) => spawnSync(process.execPath,
+    [...(wrapped ? [entry, "session", "--read-only", "--", process.execPath] : []),
+      entry, "hook", "--home", home, "--runtime", runtime, ...(observe ? ["--operation", "read-only"] : [])],
+    { env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, timeout: 20000, encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }) });
+  const until = async (condition: () => boolean) => {
+    const deadline = Date.now() + 45000;
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, "native job did not converge");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
+  return { ...f, state, start, snapshot, until };
+}
+
+test("both read-only clients inherit the session boundary and start no native job", async t => {
+  const { home, start, snapshot } = nativeFixture(t);
+  const before = snapshot();
+  for (const runtime of ["codex", "claude"]) {
+    const result = start(runtime, true);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.hookEventName, "SessionStart");
+  }
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(snapshot(), before);
+  for (const name of ["jobs", "requests"]) assert.ok(!fs.existsSync(path.join(home, name)));
+});
+
+test("a real reader holds admission beyond 240 retries and the same native job finishes after exit", async t => {
+  const { home, entry, env, state, until, start } = nativeFixture(t);
+  const reader = spawn(process.execPath, [entry, "session", "--read-only", "--", process.execPath,
+    "-e", "console.log('ready');process.stdin.resume()"], { cwd: home, env });
+  t.after(() => { reader.stdin.end(); });
+  await once(reader.stdout, "data");
+  const result = start("claude");
+  assert.equal(result.status, 0, result.stderr);
+  await until(() => (fs.statSync(path.join(home, "scans"), { throwIfNoEntry: false })?.size ?? 0) > 245);
+  assert.equal(state().installedVersion, "0.12.1");
+  assert.equal(state().prepared.installedVersion, "0.12.2");
+  const closed = once(reader, "close");
+  reader.stdin.end();
+  await closed;
+  await until(() => state().installedVersion === "0.12.2");
+  assert.equal(fs.readFileSync(path.join(home, "jobs"), "utf8"), ".");
+});
+
+for (const phase of ["before", "after"]) test("authorized startup recovers " + phase + " native pointer exchange", async t => {
+  const { home, root, current, state, snapshot, until, start, call, entry } = nativeFixture(t, `
+const rename=fs.renameSync;
+fs.renameSync=(a,b)=>{
+  if(!b.endsWith("/current") || fs.existsSync(__dirname+"/cut"))return rename(a,b);
+  if("${phase}"==="after")rename(a,b);
+  fs.writeFileSync(__dirname+"/cut","");
+  process.exit(87);
+};
+`);
+  const previous = current();
+  assert.equal(start("claude").status, 0);
+  await until(() => fs.existsSync(path.join(home, "cut")));
+  assert.equal(current() === previous, phase === "before");
+  assert.ok(state().pending);
+  const before = snapshot();
+  assert.notEqual(start("codex", false, true).status, 0);
+  assert.notEqual(call(entry, "route", "--mode", "skill", "--operation", "read-only").status, 0);
+  assert.equal(snapshot(), before);
+  const resumed = start(phase === "before" ? "claude" : "codex");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  await until(() => state().installedVersion === "0.12.2" && !state().pending);
+  assert.equal(state().nativePending, undefined);
+  assert.equal(fs.realpathSync(path.join(root, "current")), state().bundle);
+  assert.equal(call(entry, "runtime-status").status, 0);
+});
+
+test("alternating admission only discards the unregistered setup copy", t => {
+  const base = "37a5907d8807524397f365e1f4173d54c8b28cf1";
+  if (spawnSync("git", ["cat-file", "-e", base]).status !== 0) return t.skip("requires v0.12.0 history");
+  const { home, root, current, call } = fixture(t);
+  const source = path.join(home, "old");
+  fs.mkdirSync(source);
+  const archive = spawnSync("git", ["archive", base], { maxBuffer: 16000000 });
+  assert.equal(spawnSync("tar", ["-xf", "-"], { cwd: source, input: archive.stdout }).status, 0);
+  assert.equal(call(path.join(source, "managed/maintenance.cjs"), "setup", "--source", source, "--apply").status, 0);
+  const previous = current();
+  const args = ["setup", "--source", PACKAGE_ROOT, "--migrate", "--wait-idle"];
+  const hash = JSON.parse(call(runner, ...args).stdout).hookReview.hash;
+  const stub = path.join(home, "alternate.cjs");
+  fs.writeFileSync(stub, `
+const cp=require("node:child_process"),original=cp.spawnSync;
+let n=0;
+cp.spawnSync=(cmd,...args)=>cmd!=="/bin/ps"?original(cmd,...args):{
+  status:0,stderr:"",stdout:process.pid+" node node\\n42 Orca Orca app-server\\n"+(++n<=6 && n%2===0?"43 node knowledge-loom.mjs":"")
+};
+const timers=require("node:timers/promises"), wait=timers.setTimeout;
+timers.setTimeout=(ms,...args)=>wait(ms===15000?1:ms,...args);
+require("node:module").syncBuiltinESMExports();
+`);
+  const result = call("-r", stub, runner, ...args, "--review", hash, "--apply");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.match(/Waiting for an idle/g)?.length, 3);
+  assert.notEqual(previous, current());
+  assert.deepEqual(fs.readdirSync(path.join(root, "bundles")).sort(), [path.basename(previous), path.basename(current())].sort());
 });

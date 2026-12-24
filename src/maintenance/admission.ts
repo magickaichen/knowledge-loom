@@ -4,7 +4,17 @@ import { spawnSync } from "node:child_process";
 // flock belongs to the open file description shared with the helper. Keep the
 // descriptor in the parent until the entire operation (or client session) ends.
 export function admitWriter(root: string): number | undefined {
-  const fd = fs.openSync(root, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  return tryExclusive(root, fs.constants.O_DIRECTORY);
+}
+
+// Setup atomically replaces the receipt. A new grant can start a job even
+// while an obsolete job sleeps on the previous inode.
+export function admitNativeJob(receipt: string): number | undefined {
+  return tryExclusive(receipt, 0);
+}
+
+function tryExclusive(file: string, flags: number): number | undefined {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | flags | fs.constants.O_NOFOLLOW);
   const script = "import fcntl, sys\ntry: fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError: sys.exit(75)";
   const lock = spawnSync("python3", ["-I", "-B", "-c", script], {
     stdio: ["ignore", "ignore", "pipe", fd], timeout: 5000,
@@ -27,7 +37,9 @@ export function nativeIdle(): boolean {
     const row = /^\s*(\d+)\s+(.+)$/.exec(line);
     if (!row) return false;
     if (Number(row[1]) === process.pid) { self = true; continue; }
-    if (/(?:^|[\s/])(?:orca|chatgpt|codex|claude)(?:[.\s/-]|$)|app-server|chrome-native-host|native-messaging-host/i.test(row[2]!)) return false;
+    // Resident hosts discover identical files. A live operation either holds
+    // shared admission or runs the standalone skill runner outside the lease.
+    if (/(?:^|[\s/])knowledge-loom\.mjs(?:\s|$)|maintenance\.cjs\s+(?:session|route|hook)(?:\s|$)/.test(row[2]!)) return false;
   }
   return self;
 }

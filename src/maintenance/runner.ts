@@ -1,7 +1,9 @@
+import path from "node:path";
+import { admitNativeJob, admitWriter, nativeIdle } from "./admission.js";
 import { setTimeout as delay } from "node:timers/promises";
 import fs from "node:fs";
 import os from "node:os";
-import { ABI } from "./owner.js";
+import { ABI, digest } from "./owner.js";
 import { runRuntime, checkProject, checkRouting } from "./runtime.js";
 import { inspectRelease, maintain, type MaintenanceOptions } from "./maintenance.js";
 
@@ -37,6 +39,7 @@ async function main(): Promise<void> {
     const value = args[index + 1];
     if (!value) throw new Error(`missing value: ${flag}`);
     if (flag === "--home") options.home = value;
+    else if (flag === "--resume-start" && command === "use") { options.afterStart = value; options.resumeStart = true; }
     else if (flag === "--after-start" && command === "use") options.afterStart = value;
     else if (flag === "--after-session" && command === "use") options.afterSession = value;
     else if (flag === "--source") options.source = value;
@@ -50,17 +53,31 @@ async function main(): Promise<void> {
     return;
   }
   const checkScope = () => checkProject(fs.realpathSync(options.home), process.cwd());
+  if (command === "use" && process.env.KNOWLEDGE_LOOM_READ_ONLY === "1") throw new Error("read-only session");
   if (command === "use") checkScope();
   const run = () => maintain(options, command === "use" ? { ...ports, checkScope } : ports);
-  let result = await run();
-  // A finite job, with no service registration. Each retry reacquires ownership
-  // and checks the original grant, project and generation.
-  for (let attempt = 0; options.afterStart && attempt < 240 &&
-      (result.status === "busy" || (result.status === "prepared" && result.waitingForIdle)); attempt++) {
-    await delay(15000);
-    result = await run();
-  }
-  console.log(JSON.stringify(result, null, 2));
-  if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;
+  const root = path.join(options.home, ".local/share/knowledge-loom");
+  const receipt = path.join(root, "runtimes.json");
+  const background = options.afterStart !== undefined && !options.resumeStart;
+  const job = background ? admitNativeJob(receipt) : undefined;
+  if (background && job === undefined) return;
+  try {
+    let result = await run();
+    // A waiting job only retries its own authorized operation. The cheap
+    // checks avoid claiming the installation lock while a reader is active.
+    while (background && (result.status === "busy" || result.waitingForIdle)) {
+      await delay(15000);
+      if (digest(receipt) !== options.afterStart) throw new Error("native authorization changed");
+      if (result.waitingForIdle) {
+        if (!nativeIdle()) continue;
+        const fd = admitWriter(root);
+        if (fd === undefined) continue;
+        fs.closeSync(fd);
+      }
+      result = await run();
+    }
+    console.log(JSON.stringify(result, null, 2));
+    if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;
+  } finally { if (job !== undefined) fs.closeSync(job); }
 }
 main().catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });

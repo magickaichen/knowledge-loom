@@ -26,16 +26,19 @@ Omit the flag on a subsequent setup to revoke under the installation writer lock
 An activation that already owns that lock can finish first. Verify revocation with
 `runtime-status` and check that `nativeMaintenance` is false.
 
-A delivered SessionStart starts a finite job when a check is due or work is prepared.
-The job can download while clients run. It retries busy admission every 15 seconds
-for up to 240 retries. After timeout, host termination or reboot, the next delivered
-SessionStart retries. Without hook delivery there is no automatic wakeup. A locked-down
-host, continuously resident client or unavailable process inventory can defer activation
-indefinitely. Review `status` for prepared and failed releases. No session needs to
-start through a wrapper. Read-only routes never launch the job.
+A delivered SessionStart outside a read-only session can start one job per
+registration when a check is due or work is prepared. The job may download while
+readers run. It checks busy admission every 15 seconds until it can finish or the
+grant changes. It does not poll for future releases. No login service is installed.
+After process termination or reboot, the next authorized SessionStart reconciles
+an interrupted native switch under exclusive admission, then retries prepared work.
+Without delivery there is no new wakeup. An unavailable process inventory defers activation.
+Read-only routes and sessions never launch a job or reconcile a switch.
 
-The process inventory vetoes known clients, including Orca, ChatGPT, app servers,
-Claude and Chrome native hosts. It cannot exclude late readers. Native activation
+Resident Orca, ChatGPT, app-server, Claude and Chrome native host processes alone
+do not indicate an active reader. Shared admission protects registered operations
+and wrapped sessions. Visible standalone skill runners also veto a switch.
+A process snapshot cannot exclude late readers. Native activation
 therefore requires the same release series, identical skill trees, matching directory
 permissions, the stable launcher and compatible interface, and exclusive reader admission.
 Use the canonical generation returned by the route for the entire operation, including

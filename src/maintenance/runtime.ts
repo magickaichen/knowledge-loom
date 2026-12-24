@@ -453,6 +453,8 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     else if (flag === "--loaded-version") options.loadedVersion = value;
     else throw new Error(`unknown option: ${flag}`);
   }
+  if (process.env.KNOWLEDGE_LOOM_READ_ONLY === "1" && (options.operation !== "read-only" || command === "setup" && options.apply))
+    throw new Error("read-only session");
   options.home = fs.realpathSync(options.home);
   assertHomeDirectories(options.home);
   if (seen.has("--operation") && options.operation === "read-only" && command !== "route" && command !== "hook") throw new Error("read-only operation requires route or hook");
@@ -498,7 +500,7 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     const notice = applicabilityNotice(cwd, registryPath(options));
     if (input.hook_event_name === "UserPromptSubmit") return notice ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } } : {};
     const registration = path.join(root(options.home), "runtimes.json");
-    if (!seen.has("--operation") && fs.existsSync(registration) && record(registration).native === true) {
+    if (process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && fs.existsSync(registration) && record(registration).native === true) {
       const installed = inspectRelease(options.home, undefined, Date.now());
       if ("skillRoot" in installed && installed.skillRoot && (installed.freshness !== "cached" || installed.preparedVersion)) {
         const job = spawn(process.execPath, [path.resolve(installed.skillRoot, "../managed/maintenance.cjs"),
