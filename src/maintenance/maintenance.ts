@@ -176,7 +176,7 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   }
   delete state.adopting;
 }
-export interface MaintenancePorts { checkScope?: () => void; executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
+export interface MaintenancePorts { deferActivation?: boolean; checkScope?: () => void; executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
 const RELEASE_INTERVAL = 604_800_000;
 
 function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
@@ -196,7 +196,8 @@ export function inspectRelease(home: string, loadedVersion: string | undefined, 
   if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
   if (state.pending || fs.existsSync(path.join(root, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
   verifyTree(root, installed);
-  if (state.bindingsHash && digest(path.join(root, "runtimes.json")) !== state.bindingsHash) throw new Error("runtime ownership changed");
+  const receipt = path.join(root, "runtimes.json");
+  if ((state.bindingsHash || fs.existsSync(receipt)) && digest(receipt) !== state.bindingsHash) throw new Error("runtime ownership changed");
   if ((fs.lstatSync(base.entryPoint).mode & 0o777) !== 0o600 || fs.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
   verifyLinks(root, state.links, installed);
   const checked = installed.lastCheck;
@@ -373,7 +374,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" &&
     state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" &&
-    options.source && validateBundle(options.source) === "0.12.1";
+    options.source && validateBundle(options.source) === "0.12.2";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root, state);
@@ -465,7 +466,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   function activate(candidate: Pending): MaintenanceResult {
     verifyTree(root, candidate);
-    if (!state.supervised && !native) return report("prepared");
+    if (ports.deferActivation || (!state.supervised && !native)) return report("prepared");
     if (native) {
       verifyNative();
       if (!sameSkills(candidate, state) ||
