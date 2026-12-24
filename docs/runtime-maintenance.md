@@ -1,8 +1,28 @@
 # Codex and Claude Code maintenance routing
 
+## Project overrides
+
+A managed route, hook or `runtime-status --runtime codex|claude` checks the explicit
+client against the registration and its host session identifier. Missing or conflicting
+identifiers keep both clients' overrides in scope. Session identifiers are cooperative
+signals. They cannot authenticate a process that controls its own environment.
+
+For Codex, a private project `.claude/settings.local.json` may contain an empty object,
+a simple language preference or only Claude allow rules for recognized tools,
+with or without arguments. Codex does not load those rules. Loom never executes them or imports
+their permissions. Claude still stops at the same file. For Claude, a project
+`.codex/config.toml` may contain blank lines and ASCII comments only. Other settings,
+hooks, shared skill overrides and unsafe files still stop the operation. Loom defers
+shared activation and skips native startup maintenance when it accepts a peer setting.
+The `session` wrapper and standalone `use` check both clients.
+
+An existing 0.12.1 installation can take this [compatible patch](release-maintenance.md)
+through its authorized maintenance mode. Keep a complete matched backup as described
+below. After activation check both route modes in a fresh client.
+
 ## Upgrade from 0.12.0
 
-Use a verified **0.12.1 release checkout** and its own runner even if the installed
+Use a verified **0.12.2 release checkout** and its own runner even if the installed
 route refuses to start. Keep a private backup of the entire shared installation,
 skill links, user instructions, hook settings and matching trust records, including
 ownership and modes. Use the original Node executable and Python 3.11+ with tomllib.
@@ -32,7 +52,7 @@ node "$HOME/.local/share/knowledge-loom/maintenance.cjs" runtime-status
 
 Resume an interrupted setup with the same verified source and options. Preserve any
 existing recovery marker. If its intent differs, stop and reconcile the earlier operation.
-Confirm 0.12.1, then verify four skills, both route modes and actual hook decisions in
+Confirm 0.12.2, then verify four skills, both route modes and actual hook decisions in
 each new client. Run `node --import tsx scripts/offline-runtime-smoke.ts` in a development
 checkout with both CLIs installed for a separate two-start synthetic check.
 

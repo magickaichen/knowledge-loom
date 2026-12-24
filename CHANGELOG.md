@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.2
+
+- [Scope project override checks](docs/runtime-maintenance.md#project-overrides) to the registered client when host session evidence agrees. Codex can work alongside supported local Claude preferences and passive allow rules. Claude can work alongside a comment-only Codex configuration.
+- Keep same-client settings, hooks, unknown configurations, shared skill overrides and ambiguous sessions blocked.
+
 ## v0.12.1
 
 - Preserve hook positions and compare command decisions and overlapping scopes. Formatting, unrelated TOML preferences and moving past disjoint tool matchers no longer invalidate routing.

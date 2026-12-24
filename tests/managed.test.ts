@@ -33,7 +33,7 @@ function publish(home: string, next: boolean, defect?: "missing" | "mode" | "pat
   const files: Record<string, Buffer> = {};
   const tree = [];
   const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-  const version = defect === "patch" ? "0.12.2" : next ? "9.0.0" : pkg.version;
+  const version = defect === "patch" ? "0.12.3" : next ? "9.0.0" : pkg.version;
   for (const file of ["package.json", ...["skills", "managed"].flatMap(dir =>
     fs.readdirSync(path.join(PACKAGE_ROOT, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
     const source = path.join(PACKAGE_ROOT, file);
@@ -290,6 +290,152 @@ test("same layout with incompatible interface never runs candidate code", async 
   assert.equal(current(), old);
 });
 
+function hostSessions(t: TestContext) {
+  const keys = ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  return (runtime?: string) => {
+    for (const key of keys) delete process.env[key];
+    if (runtime) process.env[runtime === "codex" ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID"] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  };
+}
+
+test("only an explicit peer runtime accepts inert project preferences", async t => {
+  const { home, entry, env, setup, current } = fixture(t);
+  setup();
+  const cwd = copyFixture("single-proactive", path.join(home, "vault"));
+  const setHost = hostSessions(t);
+  const local = path.join(cwd, ".claude/settings.local.json");
+  const config = path.join(cwd, ".codex/config.toml");
+  for (const file of [local, config]) fs.mkdirSync(path.dirname(file));
+  for (const [file, contents, peer, owner] of [
+    [local, '{"permissions":{"allow":["Bash(echo fixture)","Read(./notes/*)","WebSearch","Skill(example)","Agent(example)","WebFetch(domain:example.com)","mcp__example__list_items"]}}', "codex", "claude"],
+    [local, '{}', "codex", "claude"],
+    [local, '{ "language": "Japanese" }\n', "codex", "claude"],
+    [config, "# no settings\n", "claude", "codex"],
+  ] as const) {
+    fs.writeFileSync(file, contents);
+    const args = ["--home", home, "--runtime", peer];
+    setHost();
+    await assert.rejects(runRuntime("route", args, { cwd }), /override/);
+    setHost(owner);
+    await assert.rejects(runRuntime("route", args, { cwd }), /override/);
+    setHost(peer);
+    process.env[peer === "codex" ? "CLAUDE_CODE_SESSION_ID" : "CODEX_THREAD_ID"] = "conflict";
+    await assert.rejects(runRuntime("route", args, { cwd }), /override/);
+    setHost(peer);
+    await assert.rejects(runRuntime("hook", args, { hookInput: { cwd, hook_event_name: "SessionStart", session_id: "conflict" } }), /override/);
+    for (const mode of ["project", "skill"]) {
+      const result = await runRuntime("route", [...args, "--mode", mode, "--operation", "read-only"], { cwd });
+      assert.match(JSON.stringify(result), /"status":"not-enabled"/);
+    }
+    for (const hook_event_name of ["SessionStart", "UserPromptSubmit"]) {
+      await runRuntime("hook", args, { cwd: home, hookInput: { cwd, hook_event_name } });
+    }
+    for (const operation of ["access", "sync"]) {
+      await assert.rejects(runRuntime("route", [...args, "--operation", operation], { cwd }), /requires a selected vault and --session/);
+      await assert.rejects(runRuntime("route", [...args, "--operation", operation, "--session", peer + "/" + path.basename(current()) + "/test"], { cwd }), /stale --governed/);
+    }
+    for (const command of ["runtime-status", "route"]) {
+      await runRuntime(command, args, { cwd });
+      for (const flags of [[], ["--runtime", owner], ["--runtime", peer, "--session", owner + "/test"]]) {
+        await assert.rejects(runRuntime(command, ["--home", home, ...flags], { cwd }), /override/);
+      }
+      await assert.rejects(runRuntime(command, ["--home", home, "--runtime", "unknown"], { cwd }), /runtime must/);
+    }
+    const session = spawnSync(process.execPath, [entry, "session", "--read-only", "--", process.execPath, "-v"], { cwd, env, encoding: "utf8" });
+    assert.match(session.stderr, /Session paused/);
+    assert.equal(fs.readFileSync(file, "utf8"), contents);
+    fs.unlinkSync(file);
+  }
+});
+
+test("governed peer access and sync cannot activate a shared release", async t => {
+  const { home, entry, env, current, setup } = fixture(t);
+  setup("--supervised");
+  hostSessions(t)("codex");
+  const before = current();
+  const cwd = copyFixture("single-proactive", path.join(home, "vault"));
+  fs.mkdirSync(path.join(cwd, ".claude"));
+  fs.writeFileSync(path.join(cwd, ".claude/settings.local.json"), '{"permissions":{"allow":["Bash(touch sentinel)"]}}');
+  const releases = {
+    async list() { return [{ version: "9.0.0", revision: "a".repeat(40), published: true, prerelease: false }]; },
+    async stage(candidate: { version: string }, target: string) { copyReleaseFixture(target, candidate.version); },
+  };
+  for (const operation of ["access", "sync"]) {
+    const result = await runRuntime("route", routed(home, cwd, "codex", operation), { cwd, releases });
+    assert.match(JSON.stringify(result), /"status":"prepared"/);
+    assert.match(JSON.stringify(result), /"status":"not-enabled"/);
+    assert.equal(current(), before);
+  }
+  const use = spawnSync(process.execPath, [entry, "use"], { cwd, env, encoding: "utf8" });
+  assert.match(use.stderr, /project override/);
+  assert.equal(fs.existsSync(path.join(cwd, "sentinel")), false);
+});
+
+test("peer preferences never mask project conflicts or escape Git boundaries", async t => {
+  const { home, setup } = fixture(t);
+  setup("--runtime", "codex");
+  hostSessions(t)("codex");
+  const project = path.join(home, "project");
+  const cwd = path.join(project, "child");
+  const file = path.join(project, ".claude/settings.local.json");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(path.dirname(file));
+  fs.mkdirSync(path.join(project, ".git"));
+  const args = ["--home", home, "--runtime", "codex"];
+  const route = (...flags: string[]) => runRuntime("route", [...args, ...flags], { cwd });
+  for (const contents of [
+    "", "{", "[]", '{"language":"English","language":"English"}', '{"language":true}',
+    '{"unknown":1}', '{"language":"English","permissions":{"allow":["Read"]}}',
+    '{"permissions":{"ask":["Read(INDEX.md)"]}}', '{"permissions":{"allow":["Unknown(*)"]}}',
+    '{"permissions":{"allow":[],"allow":[]}}', '{"permissions":{"allow":[],"deny":[]}}',
+    ...["BashExtra","Bash()","Bash( )","Bash(x)(y)","Bash(x","Bash(x) ","WebSearch(foo)","WebFetch(foo)",
+      "Skill()", "Agent()", "mcp__extra", "mcp__*__tool", "mcp__server__", "mcp__server__tool(foo)"].map(rule =>
+      JSON.stringify({ permissions: { allow: [rule] } })),
+    '{"permissions":{"allow":[]},"hooks":{}}',
+    '{"permissions":{"deny":["Read(INDEX.md)"]}}', '{"hooks":{"SessionStart":[]}}',
+    '{"enabledPlugins":{}}', '{"env":{"TOKEN":"private"}}', " ".repeat(16384) + "{}",
+  ]) {
+    fs.writeFileSync(file, contents);
+    for (const op of ["read-only", "access", "sync"]) {
+      await assert.rejects(route("--operation", op), { message: /^unverified project override \([a-z ]+\); review [^\n]+settings\.local\.json$/ });
+    }
+  }
+  fs.writeFileSync(file, "{}");
+  await assert.rejects(runRuntime("runtime-status", ["--home", home, "--runtime", "claude"], { cwd }), /ownership/);
+  await assert.rejects(runRuntime("route", ["--home", home, "--runtime", "claude"], { cwd }), /outside/);
+  for (const relative of [".claude/settings.json", ".codex/hooks.json", ".codex/config.toml",
+    ...[".agents", ".codex", ".claude"].map(folder => folder + "/skills/" + SKILLS[0])]) {
+    const conflict = path.join(project, relative);
+    fs.mkdirSync(path.dirname(conflict), { recursive: true });
+    fs.writeFileSync(conflict, "{}");
+    await assert.rejects(route(), /override/);
+    fs.unlinkSync(conflict);
+  }
+  fs.chmodSync(file, 0o666);
+  await assert.rejects(route(), /unsafe file/);
+  fs.chmodSync(file, 0o600);
+  const target = path.join(project, "target");
+  fs.linkSync(file, target);
+  await assert.rejects(route(), /unsafe file/);
+  fs.unlinkSync(file);
+  fs.symlinkSync(target, file);
+  await assert.rejects(route(), /unsafe file/);
+  fs.unlinkSync(target);
+  await assert.rejects(route(), /unsafe file/);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  await assert.rejects(route(), /unsafe file/);
+  fs.mkdirSync(path.join(cwd, ".git"));
+  await route();
+});
+
 test("project overrides and an owner replacement during staging preserve the previous release", async t => {
   const { home, entry, current, setup } = fixture(t);
   setup("--supervised");
@@ -483,6 +629,7 @@ global.fetch=async url=>{
 test("Claude ignores unrelated tools before checking project overrides and denies relevant aliases", async t => {
   const { setup, home } = fixture(t);
   setup("--supervised", "--auto-maintain");
+  hostSessions(t)("claude");
   const plain = path.join(home, "plain");
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
   for (const cwd of [plain, vault]) {
@@ -500,6 +647,9 @@ test("Claude ignores unrelated tools before checking project overrides and denie
   assert.deepEqual(await invoke(plain, "Read", { file_path: ordinary }), {});
   assert.deepEqual(await invoke(vault, "Read", { file_path: "out" }), {});
   for (const skill of ["unrelated-skill", "use-knowledge-vault-extra"]) assert.deepEqual(await invoke(plain, "Skill", { skill }), {});
+  assert.match(JSON.stringify(await invoke(vault, "Read", { file_path: "INDEX.md" })), /additionalContext/);
+  assert.match(JSON.stringify(await invoke(plain, "Skill", { skill: SKILLS[0]! })), /additionalContext/);
+  for (const cwd of [plain, vault]) fs.writeFileSync(path.join(cwd, ".codex/config.toml"), "[features]\nhooks = false\n");
   for (const skill of SKILLS) assert.match(JSON.stringify(await invoke(plain, "Skill", { skill })), /"permissionDecision":"deny"/);
   for (const file_path of ["INDEX.md", path.join(plain, "in")]) {
     assert.match(JSON.stringify(await invoke(vault, "Read", { file_path })), /"permissionDecision":"deny"/);
@@ -668,12 +818,12 @@ require("node:module").syncBuiltinESMExports();
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(current(), previous);
   fs.unlinkSync(busy);
-  await until(() => state().installedVersion === "0.12.2");
+  await until(() => state().installedVersion === "0.12.3");
   assert.notEqual(current(), previous);
   assert.deepEqual(fs.readFileSync(dependency), originalBytes);
   assert.notDeepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), originalBytes);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.1");
-  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.2");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.2");
+  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.3");
 });
 
 
@@ -759,12 +909,12 @@ test("a real reader holds admission beyond 240 retries and the same native job f
   const result = start("claude");
   assert.equal(result.status, 0, result.stderr);
   await until(() => (fs.statSync(path.join(home, "scans"), { throwIfNoEntry: false })?.size ?? 0) > 245);
-  assert.equal(state().installedVersion, "0.12.1");
-  assert.equal(state().prepared.installedVersion, "0.12.2");
+  assert.equal(state().installedVersion, "0.12.2");
+  assert.equal(state().prepared.installedVersion, "0.12.3");
   const closed = once(reader, "close");
   reader.stdin.end();
   await closed;
-  await until(() => state().installedVersion === "0.12.2");
+  await until(() => state().installedVersion === "0.12.3");
   assert.equal(fs.readFileSync(path.join(home, "jobs"), "utf8"), ".");
 });
 
@@ -789,7 +939,7 @@ fs.renameSync=(a,b)=>{
   assert.equal(snapshot(), before);
   const resumed = start(phase === "before" ? "claude" : "codex");
   assert.equal(resumed.status, 0, resumed.stderr);
-  await until(() => state().installedVersion === "0.12.2" && !state().pending);
+  await until(() => state().installedVersion === "0.12.3" && !state().pending);
   assert.equal(state().nativePending, undefined);
   assert.equal(fs.realpathSync(path.join(root, "current")), state().bundle);
   assert.equal(call(entry, "runtime-status").status, 0);

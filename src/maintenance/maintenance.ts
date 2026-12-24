@@ -176,7 +176,7 @@ async function finishAdoption(root: string, state: State, trackWriter: TrackWrit
   }
   delete state.adopting;
 }
-export interface MaintenancePorts { checkScope?: () => void; executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
+export interface MaintenancePorts { deferActivation?: boolean; checkScope?: () => void; executable?: Buffer; releases?: ReleaseSource; now?: () => number; }
 const RELEASE_INTERVAL = 604_800_000;
 
 function applicableAdvisories(installed: State | Pending, loadedVersion?: string): Advisory[] {
@@ -373,7 +373,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" &&
     state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" &&
-    options.source && validateBundle(options.source) === "0.12.1";
+    options.source && validateBundle(options.source) === "0.12.2";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root, state);
@@ -465,7 +465,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   function activate(candidate: Pending): MaintenanceResult {
     verifyTree(root, candidate);
-    if (!state.supervised && !native) return report("prepared");
+    if (ports.deferActivation || (!state.supervised && !native)) return report("prepared");
     if (native) {
       verifyNative();
       if (!sameSkills(candidate, state) ||
