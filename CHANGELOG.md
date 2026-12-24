@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0
+
+- Install the shared launcher once with setup. Compatible releases switch all four skills and the maintenance runner together. See [migration](docs/runtime-maintenance.md#managed-installation).
+
+
 ## v0.11.0
 
 ### Breaking changes

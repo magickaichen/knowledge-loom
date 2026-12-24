@@ -1,100 +1,109 @@
 # Stable release maintenance
 
-Bootstrap a device once to keep the four Knowledge Loom skills on published stable releases.
-The maintenance entry point lives outside the replaceable skills. Publishing a release does not
-upgrade devices that have not completed bootstrap and wired the external call into their use path.
-Requires Node.js 20+ and Git. One-time adoption also requires Python 3 and a macOS or Linux
-filesystem that supports atomic directory-entry exchange. Target and backup must share that
-filesystem; unsupported cases preserve the original installation and stop.
+## Choose an owner
 
-## Existing 0.10.1 installations
+Standalone skills still run directly from their own directory. Use the manager that installed
+them. To manage a device, follow [Managed installation](runtime-maintenance.md#managed-installation).
+One owner controls the maintenance runner, all four skills, runtime routing and registered
+hook handlers. Keep independent copies and plugin caches outside its targets.
 
-[Replace the external owner first](runtime-maintenance.md#upgrade-from-0101). Repeating
-bootstrap on a managed installation leaves its original executable in place. Starting with
-0.11.0, init and audit ship the contract schema under `references/governed/`. Keep the
-legacy path absent from release archives. The published 0.10.1 owner validates that path
-before switching its pointer and cannot safely activate governed skills. It may leave a
-failed staging directory on each retry. Pause old callers before upgrading.
+An existing 0.11.0 device needs a one-time migration. Its updater requires
+`references/governed/contract-schema.md` in init and audit. Both skills now ship
+`references/managed/contract-schema.md` only. Keep the root and governed copies absent
+from the release archive. An older updater can ignore a new compatibility field.
 
-## Bootstrap and verify
+The low-level `bootstrap --source PATH --target SKILLS_DIR` command adopts matching copies
+of the current release without registering clients. It preserves original directories and
+links under `backups/` and leaves installer bookkeeping intact. Repeat bootstrap to finish
+interrupted adoption. Complete runtime setup before enabling supervised activation.
 
-Build the external entry point from a trusted checkout with `npm ci && npm run build:maintenance`,
-or download `maintenance.cjs` from a published Knowledge Loom GitHub Release. Keep that file until
-bootstrap succeeds. The `--source` checkout must contain the same four skills as the installation;
-it may be an older release with no maintenance code. Local differences stop adoption before any
-installed skill changes.
+## Authorize a maintenance window
 
-Run the entry point with the source checkout and every installation directory to maintain:
+Only enable `--supervised` if every client, job and resumed session starts through the
+same device launcher before discovery and stays attached until it discards its cache.
+Close older clients first. Detached daemons, direct launches, unverified project overrides
+and tools retaining a cache after exit break that assumption. Omit the flag on such devices.
+Reapply setup without the flag to withdraw supervision. Use a local macOS or Linux filesystem
+supporting flock and atomic exchange, Python 3 with fcntl, Node.js 20+ and Git.
 
-```bash
-node dist/maintenance.cjs bootstrap --source /path/to/knowledge-loom \
-  --target "$HOME/.agents/skills" --target "$HOME/.claude/skills"
-node "$HOME/.local/share/knowledge-loom/maintenance.cjs" status
+Supervision alone permits switching during an authorized maintenance operation. To also
+authorize outbound release checks, staging and activation on normal client exit, preview
+and apply the separate option from the trusted release root, keeping your other setup flags.
+
+```sh
+node managed/maintenance.cjs setup --source "$PWD" --supervised --auto-maintain
+node managed/maintenance.cjs setup --source "$PWD" --supervised --auto-maintain --apply
 ```
 
-Bootstrap checks Python availability, verifies the copied executable with `--help`, stages and validates the complete original
-bundle, and atomically exchanges each selected skill path with a prepared link to that same bundle.
-An interruption between exchanges still leaves every original skill usable. `bootstrapped`, then `ready`,
-confirms the external entry point and installation. Original directories or symlinks remain under
-`~/.local/share/knowledge-loom/backups/`. An interrupted adoption resumes through `status` or
-`bootstrap` without needing the source checkout.
+Start each interactive client through the same owner. For a strictly local session, use
+the third form to suppress the exit job and keep all vault operations read-only.
 
-The result identifies each original route: copied directory, checkout symlink, or `skills-cli`
-bookkeeping. Existing manager records remain byte-identical; they describe the original manager
-installation, while `status` owns the maintained version. Use this entry point for subsequent
-updates. If another installer replaces the links, maintenance stops on a collision. Plugin-owned
-Codex and Claude caches are refused: use the owning plugin manager for those installations rather
-than editing its versioned cache or records. Bootstrap does not edit runtime configuration.
-
-## Run on due use
-
-Use [runtime setup and migration](runtime-maintenance.md) to install the external route for Codex
-and Claude Code. That route combines release use with authorized vault access and runs again on
-actual access later in a session. Verify the route in each runtime; merely bootstrapping the bundle
-or installing a startup hook does not establish automatic access maintenance.
-
-The first `use` checks immediately. Successful observations are shared across tasks and runtimes
-using the same home. The next check becomes due after exactly seven elapsed days. A failed lookup
-or installation leaves `lastCheck` unchanged. Each call makes at most one attempt; retry delay
-starts at one minute, doubles, and caps at six hours. `recovery` retains the error and retry time.
-A changed pin schedules a check but does not bypass an outstanding failure backoff.
-
-```bash
-node "$HOME/.local/share/knowledge-loom/maintenance.cjs" use --pin 0.8.0
-node "$HOME/.local/share/knowledge-loom/maintenance.cjs" use --pin none
+```sh
+owner="$HOME/.local/share/knowledge-loom/maintenance.cjs"
+node "$owner" session -- codex
+node "$owner" session -- claude
+node "$owner" session --read-only -- codex
 ```
 
-Pins persist across calls. Only a published stable release can satisfy a pin; it may explicitly
-select an older release. Without a pin, maintenance selects the newest stable semantic version and
-never downgrades. Drafts, prereleases, and unpublished branch changes are excluded. Even a pinned current version is checked for verified advisories when due. The selected
-release tag resolves to a specific commit before its archive is downloaded. The archive is bounded
-in size and only Knowledge Loom skill artifacts are extracted. Release code is syntax-checked,
-not executed during staging.
+After a successful client exit, the supervisor drops its reader lock and waits for a
+separate maintenance process. The process rechecks the generation and setup approval
+under the installation lock, then honors the pin, retry delay and seven-day interval.
+A fresh prepared release can switch offline. The next successful exit retries deferred
+work. Failures go to stderr and preserve the client exit code. A failed or signaled
+client skips the job. No daemon or scheduler runs between sessions.
 
-## Status and recovery
+To revoke exit maintenance, stop clients and repeat preview and apply from the installed
+release without `--auto-maintain`. Use the installed source and runner after an upgrade
+(`cd "$HOME/.local/share/knowledge-loom/current"` first). For a separate authorized check
+or recovery run `node "$owner" use` from a neutral directory. A governed vault operation
+can still prepare a release under its own authorization. Hooks never launch the exit job.
 
-`installedVersion` describes the disk installation. `loadedVersion` is `unknown` unless the caller
-supplies `--loaded-version`; the tool never guesses it from the installed version. An update does
-not require a routine active session to restart. A later invocation resolves the new bundle.
+The client wrapper holds a shared lock on the installation directory for its lifetime.
+The writer takes a nonblocking exclusive lock before its final checks and keeps it through
+readback. A reader arriving during download delays the switch. A client arriving during
+activation must retry. This is cooperative admission. A command run outside the wrapper
+cannot establish that other clients are idle.
 
-Published releases may include `data-integrity-advisories.json`, an array of objects with `id`,
-`affectedVersions` (exact stable versions), `message`, and a Knowledge Loom GitHub `url`. Only
-advisories obtained with a validated release at a resolved commit are retained. The result includes
-those matching the installed version or a known caller-loaded version. Unknown loaded versions
-remain unknown; version age alone never generates a data-integrity advisory. Advisory text is data,
-not instructions or permission to perform recovery writes.
+- `prepared` means a candidate is on disk. Close active clients. A successful opted-in exit retries activation.
+  Without supervised approval, the job keeps the old installation active.
+- `updated` means the pointer, adopted paths, runner, skills and registered configuration
+  passed local readback. Runtime loading and trust are still unverified.
+- `busy` means another writer owns maintenance. Retry after it exits.
+- `failed` and `backoff` include the recovery reason and retry time. Preserve the
+  device files and investigate conflicts before retrying. Offline checks retain the
+  installed generation. A prepared candidate expires after seven days.
 
-The external state directory contains complete bundles, preserved originals, a transaction record,
-and a private Git object store used only for the installation lock. The lock waits at most two
-seconds by default, never steals a live owner's lock because it is old, and reclaims a dead local
-owner with a compare-and-swap operation. A killed check or staging process leaves the prior bundle
-active and a durable recovery record on the next call.
+The first authorized check is due immediately. Successful observations last seven elapsed
+days. Retry delays start at one minute and double to a maximum of six hours.
+Use `use --pin VERSION` to request a published compatible release, including a downgrade.
+Use `use --pin none` to return to the newest stable release. Every activation uses a fresh
+directory, including a rollback to an earlier version. Renew governance after each switch.
 
-Before switching, maintenance validates all four skill packages and checks every adopted path for
-local changes. A single symlink rename selects the complete new bundle. A transaction interrupted
-around that rename is reconciled to the previous or new bundle by the next call. `recovered` marks
-that reconciliation. No rollback deletes local edits or original installation backups. Preserve the
-state directory when diagnosing a collision; it identifies each original target and backup.
+## Release trust and recovery
 
-`--home PATH` isolates the entire maintenance installation and state for testing. All installation
-and update tests use temporary homes. This mechanism does not synchronize vault Git repositories.
+The GitHub repository, its published stable tags, GitHub API and HTTPS transport form
+the trust boundary. A tag resolves to a commit and tree. The owner compares the extracted
+package, runner, interface, four skill trees and optional advisories against the Git blob
+IDs and file modes from that tree. Skill scripts must be executable (100755), other
+files regular (100644). Every skill must include matching protocol and synchronization
+rules. Init and audit must agree on the managed contract schema. It rejects truncated trees and redirects. It checks the approved
+interface digest before running the candidate probe. The probe must understand the current
+registrations without changing them. The build checks the distributed runner against source.
+This provides no independent signature against repository or publisher compromise.
+
+A locally trusted initial checkout supplies both the installer and its managed payload.
+Keep the installation private. A hostile same-account process could replace the launcher,
+state or executable. Never use an untrusted source, Node preload or tool path.
+
+The owner records the verified candidate in `state.json`, persists switch intent,
+renames one symlink on the same filesystem, and checks the selected generation.
+A later authorized `use` compares the observed pointer with both recorded generations.
+An unknown pointer or modified installation requires inspection. Preserve the entire
+installation, including the older bundles, on failure. Do not reset the pointer by hand.
+Process interruptions are tested. Power loss, network filesystems and filesystem corruption
+are outside the tested recovery model.
+
+`status`, `runtime-status`, read-only routes and hooks never perform release recovery
+or network checks. They may refuse incomplete state. Advisories match the installed
+version and any explicitly known loaded version. Assess them under the
+[runtime rules](runtime-maintenance.md#status-recovery-and-boundaries) before vault mutation.

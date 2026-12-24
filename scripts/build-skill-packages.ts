@@ -43,7 +43,7 @@ export async function expectedFiles(packageRoot: string, skillName: SkillName): 
   const expected = new Map<string, Uint8Array>();
   for (const name of SKILL_REFERENCES[skillName]) {
     // Keep the governed layout incompatible with pre-governance release owners.
-    const directory = name === "contract-schema.md" ? "references/governed" : "references";
+    const directory = name === "contract-schema.md" ? "references/managed" : "references";
     expected.set(path.join(directory, name), fs.readFileSync(path.join(packageRoot, "references", name)));
   }
   expected.set(path.join("scripts", "knowledge-loom.mjs"), await bundledRunner(packageRoot));

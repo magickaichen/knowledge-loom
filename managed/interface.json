@@ -1,0 +1,8 @@
+{
+  "launcher": 1,
+  "routing": 1,
+  "governance": 1,
+  "permissions": "existing-only",
+  "codex": ["SessionStart", "UserPromptSubmit"],
+  "claude": ["SessionStart", "UserPromptSubmit", "PreToolUse:Read|Skill"]
+}

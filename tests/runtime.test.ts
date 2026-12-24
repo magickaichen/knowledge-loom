@@ -6,7 +6,7 @@ import test from "node:test";
 import { routed, copyFixture, PACKAGE_ROOT, temporaryDirectory, copyReleaseFixture } from "./helpers.ts";
 
 function cli(home: string, ...args: string[]) {
-  const result = spawnSync(process.execPath, ["dist/maintenance.cjs", ...args, "--home", home], { cwd: PACKAGE_ROOT, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["dist/maintenance.cjs", ...args, ...(args[0] === "setup" ? ["--supervised"] : []), "--home", home], { cwd: PACKAGE_ROOT, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return JSON.parse(result.stdout);
 }
@@ -51,26 +51,30 @@ test("setup applies twice, preserves unrelated instructions/settings and verifie
   assert.equal(cli(home, "route", "--mode", "project").vault.status, "not-applicable");
   assert.equal(fs.realpathSync(path.join(home, ".claude/skills/use-knowledge-vault")), fs.realpathSync(path.join(home, ".agents/skills/use-knowledge-vault")));
 });
-test("setup rewrites a stale managed block between user instructions to the startup routing text", (t) => {
+test("setup preserves custom blocks and separates stable registration from dynamic routing", (t) => {
   const home = fs.realpathSync(temporaryDirectory(t));
   const files = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map((file) => path.join(home, file));
   const readInstructions = () => files.map((file) => fs.readFileSync(file, "utf8"));
   const stale = "<!-- knowledge-loom routing -->\nReread the resulting contract and instruction roots before retrieval.\n<!-- /knowledge-loom routing -->";
   for (const file of files) { fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, `Keep my guidance.\n${stale}\nKeep my closing guidance.\n`); }
+  const custom = readInstructions();
+  assert.throws(() => cli(home, "setup", "--source", PACKAGE_ROOT, "--apply"), /custom managed block/);
+  assert.deepEqual(readInstructions(), custom);
+  for (const file of files) fs.writeFileSync(file, "Keep my guidance.\n");
   cli(home, "setup", "--source", PACKAGE_ROOT, "--apply");
   const configured = readInstructions();
   cli(home, "setup", "--source", PACKAGE_ROOT, "--apply");
   assert.deepEqual(readInstructions(), configured);
   for (const [index, runtime] of ["claude", "codex"].entries()) {
-    const [, block] = /^Keep my guidance\.\n(<!-- knowledge-loom routing -->\n[\s\S]*<!-- \/knowledge-loom routing -->)\nKeep my closing guidance\.\n$/.exec(configured[index]!) ?? [];
+    const [, block] = /^Keep my guidance\.\n(<!-- knowledge-loom routing -->\n[\s\S]*<!-- \/knowledge-loom routing -->)\n$/.exec(configured[index]!) ?? [];
     if (!block) assert.fail(configured[index]);
     assert.match(block, /--operation read-only/);
     assert.match(block, /Run the matching route on every actual access/);
-    assert.match(block, /Reread the contract and instruction roots before retrieval when the route reports vault status\s+integrated or release status\s+updated;/);
+    assert.match(block, /pinned skillRoot/);
     assert.doesNotMatch(block, /Reread the resulting/);
     const startup = spawnSync(process.execPath, ["dist/maintenance.cjs", "hook", "--home", home, "--runtime", runtime], { cwd: PACKAGE_ROOT, input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }), encoding: "utf8" });
     assert.equal(startup.status, 0, startup.stderr);
-    assert.equal(JSON.parse(startup.stdout).hookSpecificOutput.additionalContext, block, runtime);
+    assert.match(JSON.parse(startup.stdout).hookSpecificOutput.additionalContext, /Reread the contract and instruction roots/, runtime);
   }
   assert.equal(cli(home, "runtime-status").status, "configured");
 });
@@ -103,8 +107,7 @@ test("external access works with an old skill and shares release/daily checks ac
   const { copyFixture } = await import("./helpers.ts");
   const home = fs.realpathSync(temporaryDirectory(t));
   const source = path.join(home, "old-source");
-  fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(source, "skills"), { recursive: true });
-  fs.writeFileSync(path.join(source, "package.json"), '{"version":"0.7.0"}');
+  copyReleaseFixture(source, "0.7.0");
   for (const name of ["use-knowledge-vault", "init-knowledge-vault", "audit-knowledge-vault", "manage-current-focus"]) fs.writeFileSync(path.join(source, "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nOld instructions without maintenance.\n`);
   cli(home, "setup", "--source", source, "--apply");
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
@@ -126,8 +129,11 @@ test("external access works with an old skill and shares release/daily checks ac
       : [...routed(home, vault, runtime, operation, extra.includes("--resolution") ? extra[extra.indexOf("--resolution") + 1] : undefined), ...extra.filter(value => value !== "--operation" && value !== operation)];
     return runRuntime("route", args, ports) as Promise<any>;
   };
-  const first = await access("codex", ["--loaded-version", "0.6.0"]);
-  assert.equal(first.release.installedVersion, "0.7.0"); assert.equal(first.release.loadedVersion, "0.6.0"); assert.equal(first.vault.status, "current");
+  const stale = await access("codex", ["--loaded-version", "0.6.0"]);
+  assert.equal(stale.vault.status, "governance-required");
+  assert.equal(lookups, 0);
+  const first = await access("codex", ["--loaded-version", "0.7.0"]);
+  assert.equal(first.release.installedVersion, "0.7.0"); assert.equal(first.release.loadedVersion, "0.7.0"); assert.equal(first.vault.status, "current");
   const { withVaultLock } = await import("../src/knowledge-loom/vault-lock.ts");
   const held = await withVaultLock(vault, () => runRuntime("hook", ["--home", home, "--runtime", "claude"], { ...ports, hookInput: { hook_event_name: "PreToolUse", cwd: vault, tool_name: "Read", tool_input: { file_path: path.join(vault, "INDEX.md") } } }));
   assert.equal(held.acquired, true);
@@ -290,7 +296,7 @@ test("migration of an existing runtime-specific bootstrap keeps shared skills tr
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
   const initial = [...routed(home, vault), "--mode", "skill"];
   const updated = await runRuntime("route", initial, { cwd: vault, releases: { async list() { return [{ version: "0.9.0", published: true, prerelease: false, revision: "b".repeat(40) }]; }, async stage(_release: unknown, target: string) {
-    fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(target, "skills"), { recursive: true }); fs.writeFileSync(path.join(target, "package.json"), '{"version":"0.9.0"}');
+    copyReleaseFixture(target, "0.9.0");
   } } }) as any;
   assert.equal(updated.vault.status, "governance-required");
   await assert.rejects(runRuntime("route", initial, { cwd: vault }), /installed release changed/);
@@ -305,8 +311,7 @@ test("verified advisories return to the active runtime before vault operations a
   cli(home, "setup", "--source", source, "--apply");
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
   const ports = { cwd: vault, releases: { async list() { return [{ version: "0.8.0", published: true, prerelease: false, revision: "a".repeat(40) }]; }, async stage(_release: unknown, target: string) {
-    fs.cpSync(path.join(PACKAGE_ROOT, "skills"), path.join(target, "skills"), { recursive: true });
-    fs.writeFileSync(path.join(target, "package.json"), '{"version":"0.8.0"}');
+    copyReleaseFixture(target, "0.8.0");
     fs.writeFileSync(path.join(target, "data-integrity-advisories.json"), JSON.stringify([{ id: "example", affectedVersions: ["0.8.0"], message: "Synthetic advisory requiring operation assessment.", url: "https://github.com/magickaichen/knowledge-loom/issues/47" }]));
   } } };
   const paused = await runRuntime("route", routed(home, vault), ports) as any;
@@ -332,13 +337,14 @@ test("setup reports a busy maintenance owner without writing pending runtime con
   const { runRuntime } = await import("../src/maintenance/runtime.ts");
   const home = fs.realpathSync(temporaryDirectory(t));
   cli(home, "setup", "--source", PACKAGE_ROOT, "--apply");
-  const instruction = path.join(home, ".claude/CLAUDE.md"); fs.unlinkSync(instruction);
+  const instruction = path.join(home, ".claude/CLAUDE.md");
   let release!: () => void, started!: () => void;
   const inFlight = new Promise<void>((resolve) => { started = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
   const vault = copyFixture("single-proactive", path.join(home, "vault"));
   const work = runRuntime("route", [...routed(home, vault), "--mode", "skill"], { cwd: vault, releases: { async list() { started(); await held; return []; }, async stage() {} } });
   await inFlight;
+  fs.unlinkSync(instruction);
   try {
     const result = spawnSync(process.execPath, ["dist/maintenance.cjs", "setup", "--home", home, "--source", PACKAGE_ROOT, "--apply"], { encoding: "utf8", timeout: 20_000 });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /busy/);

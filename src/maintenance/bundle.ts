@@ -1,4 +1,5 @@
-import { compareVersions, isStableVersion } from "./version.js";
+import { INTERFACE, RUNNER } from "./owner.js";
+import { isStableVersion } from "./version.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -26,22 +27,23 @@ export function validateBundle(root: string): string {
   const manifest: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   if (!manifest || typeof manifest !== "object" || !("version" in manifest) || typeof manifest.version !== "string" || !isStableVersion(manifest.version)) throw new Error("invalid stable bundle version");
   let runner: string | undefined;
+  const shared = new Map<string, string>();
   for (const name of SKILLS) {
     const skill = path.join(root, "skills", name);
     fingerprint(skill);
-    const requiredFiles = ["licenses/yaml.txt"];
+    const requiredFiles = ["licenses/yaml.txt", "references/protocol.md", "references/synchronization.md"];
     if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
-      // 0.10.1 requires the old path before switching current. Never ship both layouts.
-      const legacy = "references/contract-schema.md";
-      const governed = "references/governed/contract-schema.md";
-      const hasLegacy = fs.existsSync(path.join(skill, legacy));
-      if (hasLegacy && (compareVersions(manifest.version, "0.11.0") >= 0 || fs.existsSync(path.join(skill, governed)))) {
-        throw new Error("incompatible legacy contract schema layout");
+      for (const legacy of ["references/contract-schema.md", "references/governed/contract-schema.md"]) {
+        if (fs.existsSync(path.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
       }
-      requiredFiles.push(hasLegacy ? legacy : governed);
+      requiredFiles.push("references/managed/contract-schema.md");
     }
     for (const required of requiredFiles) {
-      if (!fs.statSync(path.join(skill, required)).isFile()) throw new Error(`missing bundle file: ${required}`);
+      const file = path.join(skill, required);
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing bundle file: ${required}`);
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.trim() || (shared.has(required) && shared.get(required) !== text)) throw new Error("incoherent bundle file: " + required);
+      shared.set(required, text);
     }
     if (!fs.readFileSync(path.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);
     const script = path.join(skill, "scripts", "knowledge-loom.mjs");
@@ -49,7 +51,6 @@ export function validateBundle(root: string): string {
     if (runner !== undefined && contents !== runner) throw new Error("incoherent bundle runners");
     runner = contents;
     if (spawnSync(process.execPath, ["--check", script], { timeout: 10_000 }).status !== 0) throw new Error("invalid bundle runner");
-    if (!fs.statSync(path.join(skill, "references", "protocol.md")).isFile()) throw new Error("missing protocol");
   }
   return manifest.version;
 }
@@ -59,6 +60,10 @@ export function copyBundle(source: string, destination: string): void {
   fs.mkdirSync(destination, { recursive: true });
   fs.copyFileSync(path.join(source, "package.json"), path.join(destination, "package.json"));
   for (const name of SKILLS) fs.cpSync(path.join(source, "skills", name), path.join(destination, "skills", name), { recursive: true });
+  fs.mkdirSync(path.join(destination, "managed"), { recursive: true });
+  fs.copyFileSync(path.join(source, INTERFACE), path.join(destination, INTERFACE));
+  fs.copyFileSync(path.join(source, RUNNER), path.join(destination, RUNNER));
+  if (fs.existsSync(path.join(source, "data-integrity-advisories.json"))) fs.copyFileSync(path.join(source, "data-integrity-advisories.json"), path.join(destination, "data-integrity-advisories.json"));
   validateBundle(destination);
 }
 

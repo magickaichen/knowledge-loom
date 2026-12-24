@@ -13,7 +13,7 @@ Turn one setup request into a populated, registered vault through one previewed 
 
 Resolve this `SKILL.md` to its canonical path, following symlinks. Set `<skill-root>` to the
 directory containing that canonical file. Read `<skill-root>/references/protocol.md` and
-`<skill-root>/references/governed/contract-schema.md` completely before proposing changes.
+`<skill-root>/references/managed/contract-schema.md` completely before proposing changes.
 
 ## Select the flow
 
