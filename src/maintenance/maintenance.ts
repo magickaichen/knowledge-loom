@@ -1,3 +1,4 @@
+import { githubGrant } from "./github.js";
 import { admitWriter, nativeIdle } from "./admission.js";
 import { digest, launcher, probe, RUNNER } from "./owner.js";
 import { isStableVersion, compareVersions } from "./version.js";
@@ -525,7 +526,9 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     state.attempt = now;
     save(stateFile, state);
     pause = false;
-    const releases = ports.releases ?? new GitHubReleases(options.home);
+    const grant: unknown = state.bindingsHash && JSON.parse(fs.readFileSync(binding, "utf8")).github;
+    if (state.bindingsHash && digest(binding) !== state.bindingsHash) throw new Error("runtime ownership changed");
+    const releases = ports.releases ?? new GitHubReleases(options.home, grant !== undefined && grant === githubGrant(root));
     const stable = (await releases.list()).filter((release) => release.published && !release.prerelease && isStableVersion(release.version));
     let selected = state.pin ? stable.find((release) => release.version === state.pin) : stable.sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!selected) throw new Error("no matching published stable release");

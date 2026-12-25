@@ -1,3 +1,4 @@
+import { githubGrant } from "./github.js";
 import { isDeepStrictEqual } from "node:util";
 import { bindingSnapshot } from "./bindings.js";
 import { beginConfiguration, permission } from "./configuration.js";
@@ -339,7 +340,8 @@ async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceR
     if (!fs.lstatSync(target, { throwIfNoEntry: false })) fs.cpSync(path.join(source, "skills", name), target, { recursive: true });
   }
   const selected = clients(options.home, options.selected);
-  const begin = () => beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic, !!options.native, snapshot.hash);
+  const github = options.github ? githubGrant(root(options.home)) : undefined;
+  const begin = () => beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic, !!options.native, snapshot.hash, github);
   // A sealed installation already has a fail-closed receipt and exclusive
   // admission. Reject incompatible runners before creating a recovery marker.
   const existing = fs.existsSync(previous) && !fs.existsSync(path.join(root(options.home), "configuring"));
@@ -364,7 +366,7 @@ async function setup(options: RuntimeOptions, check?: () => Promise<MaintenanceR
   const finish = await apply(trackWriter);
   if (bindingSnapshot(options.home, changes).hash !== snapshot.hash) throw new Error("hook decisions changed during setup");
   atomicWriteText(previous, JSON.stringify({
-    clients: selected, node: process.execPath, automatic: !!options.automatic, native: !!options.native,
+    github, clients: selected, node: process.execPath, automatic: !!options.automatic, native: !!options.native,
     ...(options.native ? { grant: registration.native === true && typeof registration.grant === "string" ? registration.grant : randomUUID() } : {}),
     hookBindings: snapshot.hash,
     permissions: Object.fromEntries(changes.map(change => [change.path, permission(change.path)])),
@@ -440,7 +442,7 @@ async function route(options: RuntimeOptions, ports: RuntimePorts, releaseOnly =
   }
 }
 
-export interface RuntimeOptions extends Governance { waitIdle?: boolean; review?: string; native?: boolean; automatic?: boolean; supervised?: boolean; selected?: "codex" | "claude"; id?: string; home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; advisoryAssessment?: string; }
+export interface RuntimeOptions extends Governance { github?: boolean; waitIdle?: boolean; review?: string; native?: boolean; automatic?: boolean; supervised?: boolean; selected?: "codex" | "claude"; id?: string; home: string; source?: string; apply: boolean; migrate: boolean; runtime: "codex" | "claude"; mode: "project" | "skill"; selector?: string; loadedVersion?: string; operation: "access" | "read-only" | "sync"; advisoryAssessment?: string; }
 export function previewSetup(options: RuntimeOptions) {
   const { home } = options;
   const installations = [".agents/skills", ".codex/skills", ".claude/skills"].flatMap((directory) => SKILLS.flatMap((name) => {
@@ -454,6 +456,8 @@ export function previewSetup(options: RuntimeOptions) {
     installations, duplicates, plugins,
     hookReview: bindingSnapshot(home, changes),
     status: "preview", owner: "shared-skills", automaticMaintenance: !!options.automatic,
+    githubMetadata: !!options.github,
+    ...(options.github ? { githubPermission: "System curl receives the active gh credential for GitHub release metadata on manual and separately authorized background checks." } : {}),
     nativeMaintenance: !!options.native, supervised: !!options.supervised,
     runtimes: Object.fromEntries(clients(home, options.selected).map(runtime => [runtime, { version: "unknown", reload: "unknown", loadedVersion: "unknown", hookActivation: "unverified", instructionRoute: "user-level" }])),
     changes: changes.map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after })),
@@ -502,6 +506,7 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     const flag = args[index]!;
     if (seen.has(flag)) throw new Error("duplicate option: " + flag);
     seen.add(flag);
+    if (flag === "--github-metadata" && command === "setup") { options.github = true; continue; }
     if (flag === "--wait-idle" && command === "setup") { options.waitIdle = true; continue; }
     if (flag === "--native-maintain" && command === "setup") { options.native = true; continue; }
     if (flag === "--auto-maintain" && command === "setup") { options.automatic = true; continue; }
@@ -549,7 +554,9 @@ export async function runRuntime(command: string, args: string[], ports: Runtime
     const configured = installed.status === "read-only";
     const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record(path.join(root(options.home), "runtimes.json")).automatic === true;
     const nativeMaintenance = configured && record(path.join(root(options.home), "runtimes.json")).native === true;
-    return { nativeMaintenance, status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
+    const grant = configured && record(path.join(root(options.home), "runtimes.json")).github;
+    const githubMetadata = typeof grant === "string" && grant === githubGrant(root(options.home));
+    return { githubMetadata, nativeMaintenance, status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
   }
   if (command === "setup") {
     if (options.native && options.supervised) throw new Error("choose one maintenance mode");

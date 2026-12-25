@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process";
-import { userInfo } from "node:os";
+import { githubReader } from "./github.js";
 import { isStableVersion } from "./version.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,26 +19,6 @@ function releaseMode(relative: string): number {
 const REPOSITORY = "magickaichen/knowledge-loom";
 const API = `https://api.github.com/repos/${REPOSITORY}/`;
 
-function trusted(file: string): boolean {
-  const info = fs.lstatSync(file);
-  return (info.uid === 0 || info.uid === process.getuid?.()) && !(info.mode & 0o022) &&
-    (info.isDirectory() || info.isFile());
-}
-
-function client(): string | undefined {
-  for (const prefix of ["/usr", "/opt/homebrew", "/usr/local"]) {
-    const file = path.join(prefix, "bin/gh");
-    if (!fs.existsSync(file)) continue;
-    const binary = fs.realpathSync(file);
-    if (binary !== file && !binary.startsWith(prefix + "/Cellar/gh/")) continue;
-    const info = fs.statSync(binary);
-    if (!info.isFile() || !(info.mode & 0o111)) continue;
-    let current = binary;
-    while (current !== "/" && trusted(current)) current = path.dirname(current);
-    if (current === "/") return binary;
-  }
-}
-
 function verifyOrigin(endpoint: string, value: unknown): void {
   const route = endpoint.split("?")[0]!.replace("git/ref/", "git/refs/");
   const matches = (item: unknown) => {
@@ -51,38 +30,6 @@ function verifyOrigin(endpoint: string, value: unknown): void {
   if (!(route === "releases" ? Array.isArray(value) && value.every(matches) : matches(value))) {
     throw new Error("unsafe GitHub release origin");
   }
-}
-
-function authenticatedReader(home: string) {
-  if (home !== userInfo().homedir) return;
-  const config = path.join(home, ".config/gh");
-  if (!fs.existsSync(path.join(config, "hosts.yml"))) return;
-  const gh = client();
-  if (!gh) return;
-  for (const file of [home, path.dirname(config), config, path.join(config, "hosts.yml"), path.join(config, "config.yml")]) {
-    if (fs.existsSync(file) && !trusted(file)) throw new Error("unsafe GitHub CLI configuration");
-  }
-  const run = (args: string[]): string => {
-    const result = spawnSync(gh, args, {
-      cwd: "/", encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-      timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024,
-      env: { HOME: home, PATH: "/usr/bin:/bin", GH_CONFIG_DIR: config, GH_PROMPT_DISABLED: "1",
-        GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", GH_PAGER: "cat" },
-    });
-    if (result.error || result.status !== 0) throw new Error("GitHub CLI " + args[0] + " failed");
-    return result.stdout;
-  };
-  const status = run(["auth", "status", "--active", "--hostname", "github.com", "--json", "hosts",
-    "--jq", 'if .hosts == {} then "missing" else .hosts["github.com"][0].state end']).trim();
-  if (status === "missing") return;
-  if (status !== "success") throw new Error("GitHub CLI authentication failed");
-  return async (endpoint: string): Promise<unknown> => {
-    const body = run(["api", "--hostname", "github.com", "--method", "GET", "repositories/1313505044/" + endpoint]);
-    let value: unknown;
-    try { value = JSON.parse(body); } catch { throw new Error("invalid GitHub CLI response"); }
-    verifyOrigin(endpoint, value);
-    return value;
-  };
 }
 
 async function download(url: string): Promise<Uint8Array> {
@@ -113,8 +60,13 @@ function record(value: unknown): Record<string, unknown> {
 export class GitHubReleases implements ReleaseSource {
   private readonly json: typeof json;
 
-  constructor(home: string) {
-    this.json = authenticatedReader(home) ?? json;
+  constructor(home: string, authorized: boolean) {
+    const read = authorized ? githubReader(home) : undefined;
+    this.json = read ? async endpoint => {
+      const value = read(endpoint);
+      verifyOrigin(endpoint, value);
+      return value;
+    } : json;
   }
 
   async list() {

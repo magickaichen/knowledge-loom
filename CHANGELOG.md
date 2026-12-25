@@ -2,7 +2,7 @@
 
 ## v0.12.3
 
-- [Use a trusted GitHub CLI login](docs/release-maintenance.md#github-cli-and-public-requests) for release metadata, including native startup and pin changes. Public downloads remain available without a login.
+- Optionally [authorize GitHub CLI and system curl](docs/release-maintenance.md#github-cli-and-public-requests) for release metadata on each device. Manual and background checks remain anonymous by default.
 
 ## v0.12.2
 
