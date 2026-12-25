@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.4
+
+- Find prior solutions by symptom, check where they apply, and retire outdated guidance wherever readers start. Keep evidence and open commitments intact.
+- This release changes the packaged protocol. Managed installations on 0.12.3 need an [explicit upgrade](docs/runtime-maintenance.md#upgrade-from-0123). Native background checks leave the new skills staged.
+
 ## v0.12.3
 
 - Optionally [authorize GitHub CLI and system curl](docs/release-maintenance.md#github-cli-and-public-requests) for release metadata on each device. Manual and background checks remain anonymous by default.

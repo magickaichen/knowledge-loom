@@ -19,7 +19,7 @@ npx skills@latest add magickaichen/knowledge-loom
 Install one skill independently or select **Knowledge Loom** for all four skills, then choose your agent. Update with `npx skills update`,
 or explicitly [bootstrap weekly stable release maintenance](docs/release-maintenance.md) outside the
 installed skills. Release publication alone does not upgrade existing devices.
-v0.12.3 keeps checks anonymous unless you [authorize GitHub CLI and system curl on this device](docs/release-maintenance.md#github-cli-and-public-requests). Check [project overrides and upgrade paths](docs/runtime-maintenance.md#project-overrides) before upgrading. For automatic updates after successful client exits, review [supervision and the separate maintenance opt-in](docs/release-maintenance.md#authorize-a-maintenance-window).
+For v0.12.4, [upgrade managed 0.12.3 installations explicitly](docs/runtime-maintenance.md#upgrade-from-0123). Loom keeps checks anonymous unless you [authorize GitHub CLI and system curl on this device](docs/release-maintenance.md#github-cli-and-public-requests). Check [project overrides and upgrade paths](docs/runtime-maintenance.md#project-overrides) before upgrading. For automatic updates after successful client exits, review [supervision and the separate maintenance opt-in](docs/release-maintenance.md#authorize-a-maintenance-window).
 Use `resolve --id ID` or `resolve ./path` to disambiguate names. Before ordinary access or sync,
 follow the [governance gate](references/protocol.md#prepare-inbound-access).
 

@@ -17,9 +17,32 @@ hooks, shared skill overrides and unsafe files still stop the operation. Loom de
 shared activation and skips native startup maintenance when it accepts a peer setting.
 The `session` wrapper and standalone `use` check both clients.
 
-An existing 0.12.1 installation can take this [compatible patch](release-maintenance.md)
-through its authorized maintenance mode. Keep a complete matched backup as described
-below. After activation check both route modes in a fresh client.
+For native installations on 0.12.1 or 0.12.2, first [pin 0.12.3](release-maintenance.md)
+and verify activation. Remove the pin before the explicit upgrade below.
+
+## Upgrade from 0.12.3
+
+The protocol changed in all four skills. Native maintenance leaves this release staged.
+Use a verified v0.12.4 release checkout with the original file modes in a neutral directory.
+Match the installed directory permissions in the private source copy and use the same umask
+as the original installation. Leave installed permissions unchanged.
+Finish active work and back up the installation, links, client settings, instructions and hook
+trust together as described below. Older installations should first upgrade to 0.12.3.
+
+Preview with the same Node executable and options you intend to apply. The example preserves
+native maintenance and an existing GitHub metadata grant. Omit `--github-metadata` if you have
+no grant. For manual maintenance replace `--native-maintain` with `--wait-idle`. For supervised
+installations preserve the existing supervision options and add `--wait-idle`.
+
+```sh
+node managed/maintenance.cjs setup --source "$PWD" --migrate --native-maintain --github-metadata
+```
+
+Check the four skill links, settings, hook decisions and grants against the backup. Stop if
+they differ. With clients idle, repeat the same command with `--apply`. The migration checks
+both skill trees and requires an idle window. A pin to a different release blocks the switch.
+Verify `runtime-status` and both route modes in fresh clients. Keep the matched backup for
+offline rollback. The next release check verifies the installed revision.
 
 ## Upgrade from 0.12.0
 

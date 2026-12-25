@@ -149,12 +149,12 @@ the grant to use public requests. Respect the retry time in `status`. The runner
 never retries an authenticated failure anonymously. Archives always use public HTTPS.
 
 **First upgrade.** The installed runner handles the whole check. Versions 0.12.1
-and 0.12.2 still need public API quota to stage 0.12.3. If pinned to 0.12.2,
-run `use --pin none` in an authorized window to return to the latest stable release.
-A failed check can already have cleared the pin. Respect the retry time and run
-`use` again. Native maintenance can activate a prepared compatible patch at an
-authorized idle startup. The launcher stays in place and loads the new runner on
-the next invocation. Rolling back restores the earlier runner's network behavior.
+and 0.12.2 still need public API quota to stage 0.12.3. For native maintenance,
+run `use --pin 0.12.3` and allow an authorized idle startup to activate the patch.
+Verify 0.12.3 with `runtime-status` before running `use --pin none`. A failed check
+may have changed the pin. Verify the pin and respect the retry time. Follow the
+[explicit upgrade steps](runtime-maintenance.md#upgrade-from-0123) for 0.12.4.
+Rolling back restores the earlier runner's network behavior.
 
 ## Release trust and recovery
 

@@ -376,8 +376,14 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" &&
     state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" &&
     options.source && validateBundle(options.source) === "0.12.3";
+  // The only discovery change allowed by this explicit upgrade is the reviewed protocol.
+  // Keep background activation and legacy recovery on their identical-skills paths.
+  const protocolUpgrade = options.setup && options.migrate && options.nativeSetup &&
+    state.installedVersion === "0.12.3" &&
+    state.runnerHash === "c4ce5f223312db9e07e66753b0b37971342cebb7f8c344a7b284ca5b3b4d96f2" &&
+    options.source && validateBundle(options.source) === "0.12.4";
   if (options.command === "bootstrap" && state.runnerHash) {
-    if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
+    if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch && !protocolUpgrade) throw new Error("run setup from the installed release");
     verifyTree(root, state);
     verifyLinks(root, state.links, state);
     if (fs.realpathSync(pointerPath) !== state.bundle || (fs.readFileSync(entryPoint, "utf8") !== launcher && !(legacyPatch && digest(entryPoint) === previousLauncher))) throw new Error("installation changed before setup");
@@ -399,7 +405,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
       save(stateFile, state);
     }
   }
-  if (options.setup && options.source && (!state.runnerHash || legacyPatch)) {
+  if (options.setup && options.source && (!state.runnerHash || legacyPatch || protocolUpgrade)) {
     if (state.pin && state.pin !== validateBundle(options.source)) throw new Error("existing release pin prevents migration");
     if (fs.realpathSync(pointerPath) !== state.bundle) throw new Error("unexpected current bundle");
     verifyLinks(root, state.links, state);
@@ -410,6 +416,11 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(path.join(staged, RUNNER))) throw new Error("setup runner differs from source");
     const runnerHash = probe(staged);
     const candidate = { tree: fingerprint(staged), runnerHash, advisories: [...(state.advisories ?? []), ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
+    if (protocolUpgrade && (candidate.installedVersion !== "0.12.4" ||
+        fingerprint(path.join(state.bundle, "skills")) !== "5d22f5e2fd672df39d3f01c4cf8ce09e04e43135bab0f96acca55bac5e7b4ae3" ||
+        fingerprint(path.join(staged, "skills")) !== "36d4f3495acff8406f9e8f7947d8cc9ebd36cee98c5b4065f6e45230cba73b3f")) {
+      throw new Error("unexpected skill tree for protocol upgrade");
+    }
     if (legacyPatch && !sameSkills(candidate, state)) throw new Error("legacy recovery requires identical skills");
     preserveDirectories(state.bundle, staged);
     if (options.nativeSetup && !nativeIdle()) {
