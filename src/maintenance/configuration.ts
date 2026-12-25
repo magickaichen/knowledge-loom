@@ -28,17 +28,17 @@ function check(intent: Intent): boolean {
   throw new Error(`configuration changed during setup; inspect ${intent.path} and preserved ${intent.original}`);
 }
 
-export function beginConfiguration(root: string, changes: Change[], supervised: boolean, automatic = false, native = false, review?: string) {
+export function beginConfiguration(root: string, changes: Change[], supervised: boolean, automatic = false, native = false, review?: string, github?: string) {
   const marker = path.join(root, "configuring");
   if (!fs.existsSync(marker)) {
     const intents = changes.map(change => ({
       ...change, permission: observe(change.path).permission,
       original: path.join(path.dirname(change.path), ".loom-" + randomUUID()),
     }));
-    atomicWriteText(marker, JSON.stringify({ intents, supervised, automatic, native, review }));
+    atomicWriteText(marker, JSON.stringify({ intents, supervised, automatic, native, review, github }));
   }
-  const saved = JSON.parse(fs.readFileSync(marker, "utf8")) as { intents: Intent[]; supervised: boolean; automatic?: boolean; native?: boolean; review?: string };
-  if (!!saved.native !== native || (saved.review !== undefined && saved.review !== review) || !!saved.automatic !== automatic || saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
+  const saved = JSON.parse(fs.readFileSync(marker, "utf8")) as { intents: Intent[]; supervised: boolean; automatic?: boolean; native?: boolean; review?: string; github?: string };
+  if (saved.github !== github || !!saved.native !== native || (saved.review !== undefined && saved.review !== review) || !!saved.automatic !== automatic || saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
   for (const [index, intent] of saved.intents.entries()) {
     if (intent.path !== changes[index]?.path || intent.after !== changes[index]?.after ||
         path.dirname(intent.original) !== path.dirname(intent.path) || !/^\.loom-[a-f0-9-]+$/.test(path.basename(intent.original))) throw new Error("configuration changed during recovery");

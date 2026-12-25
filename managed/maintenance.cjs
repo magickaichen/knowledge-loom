@@ -6944,14 +6944,14 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              const fs18 = this.flowScalar(this.type);
+              const fs19 = this.flowScalar(this.type);
               if (atNextItem || it.value) {
-                map.items.push({ start, key: fs18, sep: [] });
+                map.items.push({ start, key: fs19, sep: [] });
                 this.onKeyLine = true;
               } else if (it.sep) {
-                this.stack.push(fs18);
+                this.stack.push(fs19);
               } else {
-                Object.assign(it, { key: fs18, sep: [] });
+                Object.assign(it, { key: fs19, sep: [] });
                 this.onKeyLine = true;
               }
               return;
@@ -7079,13 +7079,13 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              const fs18 = this.flowScalar(this.type);
+              const fs19 = this.flowScalar(this.type);
               if (!it || it.value)
-                fc.items.push({ start: [], key: fs18, sep: [] });
+                fc.items.push({ start: [], key: fs19, sep: [] });
               else if (it.sep)
-                this.stack.push(fs18);
+                this.stack.push(fs19);
               else
-                Object.assign(it, { key: fs18, sep: [] });
+                Object.assign(it, { key: fs19, sep: [] });
               return;
             }
             case "flow-map-end":
@@ -7394,7 +7394,7 @@ var require_dist = __commonJS({
 });
 
 // src/maintenance/runner.ts
-var import_node_path15 = __toESM(require("node:path"), 1);
+var import_node_path16 = __toESM(require("node:path"), 1);
 
 // src/maintenance/admission.ts
 var import_node_fs = __toESM(require("node:fs"), 1);
@@ -7439,8 +7439,8 @@ function nativeIdle() {
 
 // src/maintenance/runner.ts
 var import_promises2 = require("node:timers/promises");
-var import_node_fs17 = __toESM(require("node:fs"), 1);
-var import_node_os7 = __toESM(require("node:os"), 1);
+var import_node_fs18 = __toESM(require("node:fs"), 1);
+var import_node_os8 = __toESM(require("node:os"), 1);
 
 // src/maintenance/owner.ts
 var import_node_fs2 = __toESM(require("node:fs"), 1);
@@ -7526,30 +7526,178 @@ function probe(bundle, home) {
   return hash;
 }
 
+// src/maintenance/github.ts
+var import_node_child_process3 = require("node:child_process");
+var import_node_crypto2 = require("node:crypto");
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
+function githubGrant(root2) {
+  const stat = import_node_fs3.default.statSync(root2, { bigint: true });
+  return (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify(["github-curl-v1", root2, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest("hex");
+}
+function trusted(file, directory, system = false) {
+  const info = import_node_fs3.default.lstatSync(file);
+  return (info.uid === 0 || !system && info.uid === process.getuid?.()) && !(info.mode & 18) && (directory ? info.isDirectory() : info.isFile() && !!(info.mode & 73));
+}
+function client() {
+  for (const prefix of ["/usr", "/opt/homebrew", "/usr/local"]) {
+    const file = (0, import_node_path2.join)(prefix, "bin/gh");
+    if (!import_node_fs3.default.lstatSync(file, { throwIfNoEntry: false })) continue;
+    const binary = import_node_fs3.default.realpathSync(file);
+    if (binary !== file && !binary.startsWith(prefix + "/Cellar/gh/")) throw new Error("unsafe GitHub CLI location");
+    for (let current = binary; current !== "/"; current = (0, import_node_path2.dirname)(current)) {
+      if (!trusted(current, current !== binary)) throw new Error("unsafe GitHub CLI permissions");
+    }
+    return binary;
+  }
+}
+function loginConfig(home) {
+  if (home !== (0, import_node_os.userInfo)().homedir) throw new Error("GitHub authorization requires the OS account home");
+  const config = (0, import_node_path2.join)(home, ".config/gh");
+  for (const dir of [home, (0, import_node_path2.dirname)(config), config]) {
+    if (!import_node_fs3.default.lstatSync(dir, { throwIfNoEntry: false })) return;
+    if (!trusted(dir, true)) throw new Error("unsafe GitHub CLI configuration");
+  }
+  for (const name of ["config.yml", "hosts.yml"]) {
+    const info = import_node_fs3.default.lstatSync((0, import_node_path2.join)(config, name), { throwIfNoEntry: false });
+    if (!info && name === "config.yml") continue;
+    if (!info) return;
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.mode & 63) throw new Error("unsafe GitHub CLI configuration");
+  }
+  return config;
+}
+var transport = String.raw`
+import array, fcntl, os, resource, signal, subprocess as sp, sys, termios
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+gh, account, endpoint = sys.argv[1:]
+curl = "/usr/bin/curl"
+null = sp.DEVNULL
+def deadline(*args):
+    raise TimeoutError()
+signal.signal(signal.SIGALRM, deadline)
+signal.alarm(40)
+def check():
+    current = sp.check_output([gh, "config", "get", "user", "--host", "github.com"], stdin=null, stderr=null, timeout=4)
+    if current.strip() != account.encode():
+        sys.exit(2)
+check()
+read, write = os.pipe()
+try:
+    sp.run([gh, "auth", "token", "--hostname", "github.com", "--user", account],
+           stdin=null, stdout=write, stderr=null, check=True, timeout=5)
+finally:
+    os.close(write)
+size = array.array("i", [0])
+fcntl.ioctl(read, termios.FIONREAD, size)
+if not 2 <= size[0] <= 4096:
+    sys.exit(3)
+check()
+cmd = [curl, "-q", "--silent", "--fail", "--proto", "=https", "--globoff", "--proxy", "",
+       "--request", "GET", "--max-redirs", "0", "--max-time", "25", "--max-filesize", "33554432",
+       "--variable", "key@-", "--expand-header", "Authorization: Bearer {{key:trim:url}}",
+       "--include", "--url", "https://api.github.com/repositories/1313505044/" + endpoint]
+with sp.Popen(cmd, stdin=read, stdout=sp.PIPE, stderr=null, bufsize=0, env={"PATH": "/usr/bin:/bin"}) as child:
+    os.close(read)
+    try:
+        if child.stdout.readline(128).split()[1:2] != [b"200"]:
+            sys.exit(4)
+        budget = 65536
+        while budget:
+            line = child.stdout.readline(budget)
+            if not line:
+                sys.exit(4)
+            if line in (b"\r\n", b"\n"):
+                break
+            budget -= len(line)
+        else:
+            sys.exit(4)
+        remaining = 33554432
+        while True:
+            block = child.stdout.read(65536)
+            if not block:
+                break
+            remaining -= len(block)
+            if remaining < 0:
+                sys.exit(4)
+            sys.stdout.buffer.write(block)
+        if child.wait(timeout=2):
+            sys.exit(4)
+    finally:
+        if child.poll() is None:
+            child.kill()
+check()
+`;
+function githubReader(home) {
+  const gh = client();
+  if (!gh) return;
+  const config = loginConfig(home);
+  if (!config) return;
+  const python = import_node_fs3.default.realpathSync("/usr/bin/python3"), curl = "/usr/bin/curl";
+  const options = {
+    cwd: "/",
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    killSignal: "SIGKILL",
+    timeout: 5e3,
+    maxBuffer: 4096,
+    env: {
+      HOME: home,
+      PATH: "/usr/bin:/bin",
+      GH_CONFIG_DIR: config,
+      GH_PROMPT_DISABLED: "1",
+      GH_NO_UPDATE_NOTIFIER: "1",
+      GH_NO_EXTENSION_UPDATE_NOTIFIER: "1",
+      GH_PAGER: "cat"
+    }
+  };
+  if (!["darwin", "linux"].includes(process.platform) || (0, import_node_path2.dirname)(python) !== "/usr/bin" || !trusted("/usr/bin", true, true) || !trusted(python, false, true) || !trusted(curl, false, true) || (0, import_node_child_process3.spawnSync)(curl, ["-q", "--variable", "probe=test", "--expand-header", "X-Test: {{probe:trim:url}}", "--version"], options).status !== 0) {
+    throw new Error("GitHub checks require supported system curl and Python");
+  }
+  const login = (0, import_node_child_process3.spawnSync)(gh, ["config", "get", "user", "--host", "github.com"], options);
+  const account = login.stdout?.trim();
+  if (login.status !== 0 || !account || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(account)) throw new Error("cannot confirm GitHub login; check gh or revoke GitHub access in setup");
+  return (endpoint) => {
+    if (!/^(?:releases\?per_page=100&page=(?:[1-9]|10)|git\/ref\/tags\/v[0-9]+\.[0-9]+\.[0-9]+|git\/(?:tags|commits)\/[a-f0-9]{40}|git\/trees\/[a-f0-9]{40}\?recursive=1)$/.test(endpoint)) throw new Error("unsafe GitHub endpoint");
+    if (loginConfig(home) !== config || client() !== gh) throw new Error("GitHub configuration changed");
+    const result = (0, import_node_child_process3.spawnSync)(
+      python,
+      ["-I", "-B", "-c", transport, gh, account, endpoint],
+      { ...options, timeout: 45e3, maxBuffer: 32 * 1024 * 1024 }
+    );
+    if (result.error || result.status !== 0) throw new Error("GitHub request failed; check active login, system tools and rate limits before retrying");
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      throw new Error("invalid GitHub response");
+    }
+  };
+}
+
 // src/maintenance/runtime.ts
 var import_node_util = require("node:util");
 
 // src/maintenance/bindings.ts
-var import_node_fs7 = __toESM(require("node:fs"), 1);
-var import_node_path6 = __toESM(require("node:path"), 1);
-var import_node_child_process5 = require("node:child_process");
-var import_node_crypto5 = require("node:crypto");
+var import_node_fs8 = __toESM(require("node:fs"), 1);
+var import_node_path7 = __toESM(require("node:path"), 1);
+var import_node_child_process6 = require("node:child_process");
+var import_node_crypto6 = require("node:crypto");
 
 // src/maintenance/configuration.ts
-var import_node_fs6 = __toESM(require("node:fs"), 1);
-var import_node_path5 = __toESM(require("node:path"), 1);
-var import_node_crypto4 = require("node:crypto");
+var import_node_fs7 = __toESM(require("node:fs"), 1);
+var import_node_path6 = __toESM(require("node:path"), 1);
+var import_node_crypto5 = require("node:crypto");
 
 // src/knowledge-loom/registry.ts
-var import_node_crypto2 = __toESM(require("node:crypto"), 1);
-var import_node_fs5 = __toESM(require("node:fs"), 1);
-var import_node_os2 = __toESM(require("node:os"), 1);
-var import_node_path4 = __toESM(require("node:path"), 1);
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var import_node_fs6 = __toESM(require("node:fs"), 1);
+var import_node_os3 = __toESM(require("node:os"), 1);
+var import_node_path5 = __toESM(require("node:path"), 1);
 var import_yaml2 = __toESM(require_dist(), 1);
 
 // src/knowledge-loom/contract.ts
-var import_node_fs4 = __toESM(require("node:fs"), 1);
-var import_node_path3 = __toESM(require("node:path"), 1);
+var import_node_fs5 = __toESM(require("node:fs"), 1);
+var import_node_path4 = __toESM(require("node:path"), 1);
 var import_yaml = __toESM(require_dist(), 1);
 
 // src/knowledge-loom/errors.ts
@@ -7570,42 +7718,42 @@ function errorMessage(error) {
 }
 
 // src/knowledge-loom/pathing.ts
-var import_node_fs3 = __toESM(require("node:fs"), 1);
-var import_node_os = __toESM(require("node:os"), 1);
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_fs4 = __toESM(require("node:fs"), 1);
+var import_node_os2 = __toESM(require("node:os"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 function expandHome(value) {
-  if (value === "~") return import_node_os.default.homedir();
-  if (value.startsWith("~/")) return import_node_path2.default.join(import_node_os.default.homedir(), value.slice(2));
+  if (value === "~") return import_node_os2.default.homedir();
+  if (value.startsWith("~/")) return import_node_path3.default.join(import_node_os2.default.homedir(), value.slice(2));
   return value;
 }
 function isVaultRelativePath(value) {
   if (typeof value !== "string" || value.length === 0 || value.includes("\0") || value.includes("\\")) {
     return false;
   }
-  if (import_node_path2.default.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
+  if (import_node_path3.default.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
   return !value.split("/").includes("..");
 }
 function canonicalPath(value) {
-  const absolute = import_node_path2.default.resolve(expandHome(String(value)));
+  const absolute = import_node_path3.default.resolve(expandHome(String(value)));
   let existing = absolute;
   const missing = [];
-  while (!import_node_fs3.default.existsSync(existing)) {
-    const parent = import_node_path2.default.dirname(existing);
+  while (!import_node_fs4.default.existsSync(existing)) {
+    const parent = import_node_path3.default.dirname(existing);
     if (parent === existing) return absolute;
-    missing.unshift(import_node_path2.default.basename(existing));
+    missing.unshift(import_node_path3.default.basename(existing));
     existing = parent;
   }
-  return import_node_path2.default.join(import_node_fs3.default.realpathSync(existing), ...missing);
+  return import_node_path3.default.join(import_node_fs4.default.realpathSync(existing), ...missing);
 }
 function isWithin(root2, candidate) {
-  const relative = import_node_path2.default.relative(canonicalPath(root2), canonicalPath(candidate));
-  return relative === "" || !relative.startsWith(`..${import_node_path2.default.sep}`) && relative !== ".." && !import_node_path2.default.isAbsolute(relative);
+  const relative = import_node_path3.default.relative(canonicalPath(root2), canonicalPath(candidate));
+  return relative === "" || !relative.startsWith(`..${import_node_path3.default.sep}`) && relative !== ".." && !import_node_path3.default.isAbsolute(relative);
 }
 function resolveVaultPath(root2, value) {
   if (!isVaultRelativePath(value)) return null;
   try {
     const resolvedRoot = canonicalPath(root2);
-    const resolved = canonicalPath(import_node_path2.default.join(resolvedRoot, ...value.split("/")));
+    const resolved = canonicalPath(import_node_path3.default.join(resolvedRoot, ...value.split("/")));
     return isWithin(resolvedRoot, resolved) ? resolved : null;
   } catch {
     return null;
@@ -7621,7 +7769,7 @@ function resolveVaultPatternPrefix(root2, value) {
   return resolveVaultPath(root2, parts.length ? parts.join("/") : ".");
 }
 function toPosixRelative(root2, candidate) {
-  return import_node_path2.default.relative(root2, candidate).split(import_node_path2.default.sep).join("/");
+  return import_node_path3.default.relative(root2, candidate).split(import_node_path3.default.sep).join("/");
 }
 
 // src/knowledge-loom/types.ts
@@ -7667,7 +7815,7 @@ function splitFrontmatter(text, { source = "<text>" } = {}) {
   return [data, lines.slice(end + 1).join("")];
 }
 function fileIdentity(file) {
-  const stat = import_node_fs4.default.statSync(file, { bigint: true, throwIfNoEntry: false });
+  const stat = import_node_fs5.default.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat) return void 0;
   if (typeof stat.dev !== "bigint" || typeof stat.ino !== "bigint" || stat.dev <= 0n || stat.ino <= 0n) {
     throw new ContractError("cannot distinguish focus view from instruction root without reliable file identity");
@@ -7676,14 +7824,14 @@ function fileIdentity(file) {
 }
 function loadVault(root2) {
   const rootPath = canonicalPath(root2);
-  const contractPath = import_node_path3.default.join(rootPath, CONTRACT_NAME);
-  if (!import_node_fs4.default.statSync(contractPath, { throwIfNoEntry: false })?.isFile()) {
+  const contractPath = import_node_path4.default.join(rootPath, CONTRACT_NAME);
+  if (!import_node_fs5.default.statSync(contractPath, { throwIfNoEntry: false })?.isFile()) {
     throw new ContractError(`${contractPath}: contract not found`);
   }
   if (!isWithin(rootPath, contractPath)) {
     throw new ContractError(`${contractPath}: contract resolves outside the vault root`);
   }
-  const [contract, body] = splitFrontmatter(import_node_fs4.default.readFileSync(contractPath, "utf8"), { source: contractPath });
+  const [contract, body] = splitFrontmatter(import_node_fs5.default.readFileSync(contractPath, "utf8"), { source: contractPath });
   if (Array.isArray(contract.instruction_roots) && contract.instruction_roots.length && isUnknownRecord(contract.focus_views)) {
     const roots = new Set(contract.instruction_roots.map((file) => resolveVaultPath(rootPath, file)));
     const views = Object.values(contract.focus_views).map((view) => isUnknownRecord(view) && resolveVaultPath(rootPath, view.path));
@@ -7706,7 +7854,7 @@ function loadVault(root2) {
 }
 function loadNoteFrontmatter(notePath) {
   try {
-    return splitFrontmatter(import_node_fs4.default.readFileSync(notePath, "utf8"), { source: notePath })[0];
+    return splitFrontmatter(import_node_fs5.default.readFileSync(notePath, "utf8"), { source: notePath })[0];
   } catch (error) {
     if (error instanceof ContractError) return {};
     throw error;
@@ -7868,13 +8016,13 @@ function validateContractData(contract) {
 }
 
 // src/knowledge-loom/git.ts
-var import_node_child_process3 = require("node:child_process");
+var import_node_child_process4 = require("node:child_process");
 function localGitEnvironment(base = process.env) {
   return { ...base, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
 }
 function gitOutput(root2, arguments_, env = process.env) {
   try {
-    return (0, import_node_child_process3.execFileSync)("git", ["-C", root2, "-c", "core.fsmonitor=false", ...arguments_], {
+    return (0, import_node_child_process4.execFileSync)("git", ["-C", root2, "-c", "core.fsmonitor=false", ...arguments_], {
       env: localGitEnvironment(env),
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
@@ -7896,15 +8044,15 @@ function submoduleGitEnvironment(parent, env) {
 }
 
 // src/knowledge-loom/registry.ts
-function defaultRegistryPath(home = import_node_os2.default.homedir()) {
-  return process.env.KNOWLEDGE_VAULT_REGISTRY ? import_node_path4.default.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY)) : import_node_path4.default.join(home, ".config", "knowledge-vault", "registry.yaml");
+function defaultRegistryPath(home = import_node_os3.default.homedir()) {
+  return process.env.KNOWLEDGE_VAULT_REGISTRY ? import_node_path5.default.resolve(expandHome(process.env.KNOWLEDGE_VAULT_REGISTRY)) : import_node_path5.default.join(home, ".config", "knowledge-vault", "registry.yaml");
 }
 function loadRegistry(registryPath2 = defaultRegistryPath()) {
-  const resolved = import_node_path4.default.resolve(expandHome(String(registryPath2)));
-  if (!import_node_fs5.default.existsSync(resolved)) return { schema_version: 1, vaults: {} };
+  const resolved = import_node_path5.default.resolve(expandHome(String(registryPath2)));
+  if (!import_node_fs6.default.existsSync(resolved)) return { schema_version: 1, vaults: {} };
   let data;
   try {
-    data = import_yaml2.default.parse(import_node_fs5.default.readFileSync(resolved, "utf8")) ?? {};
+    data = import_yaml2.default.parse(import_node_fs6.default.readFileSync(resolved, "utf8")) ?? {};
   } catch (error) {
     throw new ResolutionError(`${resolved}: invalid registry YAML: ${errorMessage(error)}`, { cause: error });
   }
@@ -7913,38 +8061,38 @@ function loadRegistry(registryPath2 = defaultRegistryPath()) {
   }
   return { ...data, schema_version: 1, vaults: data.vaults };
 }
-function atomicWriteText(targetPath, rendered, { rename = import_node_fs5.default.renameSync } = {}) {
-  import_node_fs5.default.mkdirSync(import_node_path4.default.dirname(targetPath), { recursive: true });
-  const temporary = import_node_path4.default.join(import_node_path4.default.dirname(targetPath), `.${import_node_path4.default.basename(targetPath)}.${import_node_crypto2.default.randomBytes(8).toString("hex")}.tmp`);
+function atomicWriteText(targetPath, rendered, { rename = import_node_fs6.default.renameSync } = {}) {
+  import_node_fs6.default.mkdirSync(import_node_path5.default.dirname(targetPath), { recursive: true });
+  const temporary = import_node_path5.default.join(import_node_path5.default.dirname(targetPath), `.${import_node_path5.default.basename(targetPath)}.${import_node_crypto3.default.randomBytes(8).toString("hex")}.tmp`);
   let descriptor;
   try {
-    const existing = import_node_fs5.default.statSync(targetPath, { throwIfNoEntry: false });
-    descriptor = import_node_fs5.default.openSync(temporary, "wx", existing ? existing.mode & 511 : 384);
-    import_node_fs5.default.writeFileSync(descriptor, rendered, "utf8");
-    import_node_fs5.default.fsyncSync(descriptor);
-    import_node_fs5.default.closeSync(descriptor);
+    const existing = import_node_fs6.default.statSync(targetPath, { throwIfNoEntry: false });
+    descriptor = import_node_fs6.default.openSync(temporary, "wx", existing ? existing.mode & 511 : 384);
+    import_node_fs6.default.writeFileSync(descriptor, rendered, "utf8");
+    import_node_fs6.default.fsyncSync(descriptor);
+    import_node_fs6.default.closeSync(descriptor);
     descriptor = void 0;
     rename(temporary, targetPath);
     try {
-      const directory = import_node_fs5.default.openSync(import_node_path4.default.dirname(targetPath), "r");
+      const directory = import_node_fs6.default.openSync(import_node_path5.default.dirname(targetPath), "r");
       try {
-        import_node_fs5.default.fsyncSync(directory);
+        import_node_fs6.default.fsyncSync(directory);
       } finally {
-        import_node_fs5.default.closeSync(directory);
+        import_node_fs6.default.closeSync(directory);
       }
     } catch {
     }
   } finally {
-    if (descriptor !== void 0) import_node_fs5.default.closeSync(descriptor);
-    import_node_fs5.default.rmSync(temporary, { force: true });
+    if (descriptor !== void 0) import_node_fs6.default.closeSync(descriptor);
+    import_node_fs6.default.rmSync(temporary, { force: true });
   }
 }
 function findAncestorVault(start) {
   let current = canonicalPath(start);
-  if (import_node_fs5.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path4.default.dirname(current);
+  if (import_node_fs6.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path5.default.dirname(current);
   while (true) {
-    if (import_node_fs5.default.statSync(import_node_path4.default.join(current, CONTRACT_NAME), { throwIfNoEntry: false })?.isFile()) return current;
-    const parent = import_node_path4.default.dirname(current);
+    if (import_node_fs6.default.statSync(import_node_path5.default.join(current, CONTRACT_NAME), { throwIfNoEntry: false })?.isFile()) return current;
+    const parent = import_node_path5.default.dirname(current);
     if (parent === current) return null;
     current = parent;
   }
@@ -7954,7 +8102,7 @@ function registeredCandidates(registry) {
   for (const [vaultId, record3] of Object.entries(registry.vaults ?? {})) {
     if (!isUnknownRecord(record3) || typeof record3.path !== "string") continue;
     const root2 = canonicalPath(record3.path);
-    if (import_node_fs5.default.statSync(import_node_path4.default.join(root2, CONTRACT_NAME), { throwIfNoEntry: false })?.isFile()) candidates.push([vaultId, root2]);
+    if (import_node_fs6.default.statSync(import_node_path5.default.join(root2, CONTRACT_NAME), { throwIfNoEntry: false })?.isFile()) candidates.push([vaultId, root2]);
   }
   return candidates;
 }
@@ -7984,31 +8132,31 @@ function projectRecord(configuredRoot, record3, { matching = false } = {}) {
 }
 function mainCheckoutEquivalent(start) {
   let current = canonicalPath(start);
-  if (import_node_fs5.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path4.default.dirname(current);
+  if (import_node_fs6.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path5.default.dirname(current);
   const output = gitOutput(current, ["rev-parse", "--show-toplevel", "--git-common-dir"]);
   if (output === null) return null;
   const [worktreeOutput, commonDirectoryOutput] = output.trimEnd().split(/\r?\n/);
   if (!worktreeOutput || !commonDirectoryOutput) return null;
   const worktreeRoot = canonicalPath(worktreeOutput);
-  const commonDirectory = import_node_path4.default.resolve(current, commonDirectoryOutput);
-  if (import_node_path4.default.basename(commonDirectory) !== ".git") return null;
-  const mainCheckout = canonicalPath(import_node_path4.default.dirname(commonDirectory));
+  const commonDirectory = import_node_path5.default.resolve(current, commonDirectoryOutput);
+  if (import_node_path5.default.basename(commonDirectory) !== ".git") return null;
+  const mainCheckout = canonicalPath(import_node_path5.default.dirname(commonDirectory));
   if (mainCheckout === worktreeRoot || !isWithin(worktreeRoot, current)) return null;
-  return import_node_path4.default.join(mainCheckout, import_node_path4.default.relative(worktreeRoot, current));
+  return import_node_path5.default.join(mainCheckout, import_node_path5.default.relative(worktreeRoot, current));
 }
 function projectAssociation(start, registry) {
   if (registry.projects === void 0) return null;
   const projects = requireProjectsMapping(registry.projects);
   let current = canonicalPath(start);
-  if (import_node_fs5.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path4.default.dirname(current);
+  if (import_node_fs6.default.statSync(current, { throwIfNoEntry: false })?.isFile()) current = import_node_path5.default.dirname(current);
   const matches = [];
   for (const [configuredRoot, record3] of Object.entries(projects)) {
     const expandedRoot = expandHome(configuredRoot);
-    if (!import_node_path4.default.isAbsolute(expandedRoot)) continue;
+    if (!import_node_path5.default.isAbsolute(expandedRoot)) continue;
     const root2 = canonicalPath(expandedRoot);
     if (!isWithin(root2, current)) continue;
-    const relative = import_node_path4.default.relative(root2, current);
-    const distance = relative ? relative.split(import_node_path4.default.sep).length : 0;
+    const relative = import_node_path5.default.relative(root2, current);
+    const distance = relative ? relative.split(import_node_path5.default.sep).length : 0;
     matches.push({ configuredRoot, record: record3, distance });
   }
   if (!matches.length) return null;
@@ -8036,9 +8184,9 @@ function resolveId(id, registryPath2) {
 }
 function resolveVault(selector = null, { cwd = process.cwd(), registryPath: registryPath2 = defaultRegistryPath() } = {}) {
   if (selector !== null && selector !== void 0) {
-    const selectorPath = import_node_path4.default.resolve(cwd, expandHome(selector));
-    const stat = import_node_fs5.default.statSync(selectorPath, { throwIfNoEntry: false });
-    const root2 = stat && canonicalPath(stat.isDirectory() ? selectorPath : import_node_path4.default.dirname(selectorPath));
+    const selectorPath = import_node_path5.default.resolve(cwd, expandHome(selector));
+    const stat = import_node_fs6.default.statSync(selectorPath, { throwIfNoEntry: false });
+    const root2 = stat && canonicalPath(stat.isDirectory() ? selectorPath : import_node_path5.default.dirname(selectorPath));
     if (!root2 || KEBAB_CASE_ID_RE.test(selector)) {
       const registry2 = loadRegistry(registryPath2);
       if (Object.hasOwn(registry2.vaults, selector)) {
@@ -8068,19 +8216,19 @@ function resolveApplicableSelection({ cwd = process.cwd(), registryPath: registr
 }
 
 // src/knowledge-loom/vault-lock.ts
-var import_node_child_process4 = require("node:child_process");
-var import_node_crypto3 = require("node:crypto");
-var import_node_os3 = __toESM(require("node:os"), 1);
+var import_node_child_process5 = require("node:child_process");
+var import_node_crypto4 = require("node:crypto");
+var import_node_os4 = __toESM(require("node:os"), 1);
 var import_promises = require("node:timers/promises");
 var LOCK_REF = "refs/knowledge-loom/mutation-lock";
 function command(root2, args, input) {
-  return (0, import_node_child_process4.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", input, timeout: 1e4 });
+  return (0, import_node_child_process5.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", input, timeout: 1e4 });
 }
 function deadOwner(root2, revision) {
   try {
     const result = command(root2, ["cat-file", "blob", revision]);
     const owner = JSON.parse(result.stdout);
-    if (!isUnknownRecord(owner) || owner.host !== import_node_os3.default.hostname() || typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid < 1) return false;
+    if (!isUnknownRecord(owner) || owner.host !== import_node_os4.default.hostname() || typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid < 1) return false;
     const pids = [owner.pid];
     if (owner.writer_pid !== void 0) {
       if (typeof owner.writer_pid !== "number" || !Number.isInteger(owner.writer_pid) || owner.writer_pid < 1) return false;
@@ -8099,7 +8247,7 @@ function deadOwner(root2, revision) {
   return false;
 }
 async function withVaultLock(root2, work, waitMs = 2e3) {
-  const owner = { schema_version: 1, host: import_node_os3.default.hostname(), pid: process.pid, token: (0, import_node_crypto3.randomUUID)() };
+  const owner = { schema_version: 1, host: import_node_os4.default.hostname(), pid: process.pid, token: (0, import_node_crypto4.randomUUID)() };
   const hashed = command(root2, ["hash-object", "-w", "--stdin"], JSON.stringify(owner));
   if (hashed.error && "code" in hashed.error && hashed.error.code === "ENOENT") throw new Error("Git executable unavailable on the runtime tool PATH; configure Git for tool commands and retry", { cause: hashed.error });
   if (hashed.status !== 0) throw new Error("cannot create vault mutation lock");
@@ -8109,17 +8257,17 @@ async function withVaultLock(root2, work, waitMs = 2e3) {
     const existing = command(root2, ["rev-parse", "--verify", "--quiet", LOCK_REF]);
     const current = existing.status === 0 ? existing.stdout.trim() : "0".repeat(revision.length);
     if (existing.status !== 0 || deadOwner(root2, current)) {
-      const acquired = command(root2, ["-c", `core.hooksPath=${import_node_os3.default.devNull}`, "update-ref", LOCK_REF, revision, current]);
+      const acquired = command(root2, ["-c", `core.hooksPath=${import_node_os4.default.devNull}`, "update-ref", LOCK_REF, revision, current]);
       if (acquired.status === 0) {
         try {
           return { acquired: true, value: await work((pid, group = false) => {
             const updated = command(root2, ["hash-object", "-w", "--stdin"], JSON.stringify({ ...owner, writer_pid: pid, writer_group: group }));
             const next = updated.stdout.trim();
-            if (updated.status !== 0 || command(root2, ["-c", `core.hooksPath=${import_node_os3.default.devNull}`, "update-ref", LOCK_REF, next, revision]).status !== 0) throw new Error("cannot track the active writer");
+            if (updated.status !== 0 || command(root2, ["-c", `core.hooksPath=${import_node_os4.default.devNull}`, "update-ref", LOCK_REF, next, revision]).status !== 0) throw new Error("cannot track the active writer");
             revision = next;
           }) };
         } finally {
-          const released = command(root2, ["-c", `core.hooksPath=${import_node_os3.default.devNull}`, "update-ref", "-d", LOCK_REF, revision]);
+          const released = command(root2, ["-c", `core.hooksPath=${import_node_os4.default.devNull}`, "update-ref", "-d", LOCK_REF, revision]);
           if (released.status !== 0) throw new Error("vault mutation lock release failed; inspect lock ownership before retrying");
         }
       }
@@ -8157,7 +8305,7 @@ function runLockedProcess(root2, executable, args, trackWriter, {
 } = {}) {
   return new Promise((resolve, reject) => {
     const group = process.platform !== "win32";
-    const child = (0, import_node_child_process4.spawn)(process.execPath, ["-e", LOCKED_COMMAND_GATE, "--", executable, ...args], { cwd: root2, env, detached: group, stdio: ["pipe", "pipe", "pipe"] });
+    const child = (0, import_node_child_process5.spawn)(process.execPath, ["-e", LOCKED_COMMAND_GATE, "--", executable, ...args], { cwd: root2, env, detached: group, stdio: ["pipe", "pipe", "pipe"] });
     let failure;
     let timer;
     const stop = () => {
@@ -8228,13 +8376,13 @@ async function exchangeInstallation(root2, target, backup, trackWriter) {
 
 // src/maintenance/configuration.ts
 function permission(file) {
-  const stat = import_node_fs6.default.lstatSync(file);
+  const stat = import_node_fs7.default.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || stat.mode & 18 || stat.uid !== process.getuid?.()) throw new Error("unsafe configuration: " + file);
   return [stat.mode, stat.uid, stat.gid].join("/");
 }
 function observe(file) {
-  if (!import_node_fs6.default.lstatSync(file, { throwIfNoEntry: false })) return { permission: null, text: "" };
-  return { permission: permission(file), text: import_node_fs6.default.readFileSync(file, "utf8") };
+  if (!import_node_fs7.default.lstatSync(file, { throwIfNoEntry: false })) return { permission: null, text: "" };
+  return { permission: permission(file), text: import_node_fs7.default.readFileSync(file, "utf8") };
 }
 function check(intent) {
   const current = observe(intent.path);
@@ -8244,32 +8392,32 @@ function check(intent) {
   } else if (current.text === intent.before && current.permission === intent.permission && (!original.permission || original.text === intent.after)) return false;
   throw new Error(`configuration changed during setup; inspect ${intent.path} and preserved ${intent.original}`);
 }
-function beginConfiguration(root2, changes, supervised, automatic = false, native = false, review) {
-  const marker = import_node_path5.default.join(root2, "configuring");
-  if (!import_node_fs6.default.existsSync(marker)) {
+function beginConfiguration(root2, changes, supervised, automatic = false, native = false, review, github) {
+  const marker = import_node_path6.default.join(root2, "configuring");
+  if (!import_node_fs7.default.existsSync(marker)) {
     const intents = changes.map((change) => ({
       ...change,
       permission: observe(change.path).permission,
-      original: import_node_path5.default.join(import_node_path5.default.dirname(change.path), ".loom-" + (0, import_node_crypto4.randomUUID)())
+      original: import_node_path6.default.join(import_node_path6.default.dirname(change.path), ".loom-" + (0, import_node_crypto5.randomUUID)())
     }));
-    atomicWriteText(marker, JSON.stringify({ intents, supervised, automatic, native, review }));
+    atomicWriteText(marker, JSON.stringify({ intents, supervised, automatic, native, review, github }));
   }
-  const saved = JSON.parse(import_node_fs6.default.readFileSync(marker, "utf8"));
-  if (!!saved.native !== native || saved.review !== void 0 && saved.review !== review || !!saved.automatic !== automatic || saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
+  const saved = JSON.parse(import_node_fs7.default.readFileSync(marker, "utf8"));
+  if (saved.github !== github || !!saved.native !== native || saved.review !== void 0 && saved.review !== review || !!saved.automatic !== automatic || saved.supervised !== supervised || saved.intents.length !== changes.length) throw new Error("resume with original setup options");
   for (const [index, intent] of saved.intents.entries()) {
-    if (intent.path !== changes[index]?.path || intent.after !== changes[index]?.after || import_node_path5.default.dirname(intent.original) !== import_node_path5.default.dirname(intent.path) || !/^\.loom-[a-f0-9-]+$/.test(import_node_path5.default.basename(intent.original))) throw new Error("configuration changed during recovery");
+    if (intent.path !== changes[index]?.path || intent.after !== changes[index]?.after || import_node_path6.default.dirname(intent.original) !== import_node_path6.default.dirname(intent.path) || !/^\.loom-[a-f0-9-]+$/.test(import_node_path6.default.basename(intent.original))) throw new Error("configuration changed during recovery");
     check(intent);
   }
   return async (trackWriter) => {
     for (const intent of saved.intents) {
       if (check(intent)) continue;
-      import_node_fs6.default.mkdirSync(import_node_path5.default.dirname(intent.path), { recursive: true });
+      import_node_fs7.default.mkdirSync(import_node_path6.default.dirname(intent.path), { recursive: true });
       if (intent.permission === null) {
-        import_node_fs6.default.writeFileSync(intent.path, intent.after, { flag: "wx", mode: 384 });
+        import_node_fs7.default.writeFileSync(intent.path, intent.after, { flag: "wx", mode: 384 });
       } else {
-        if (!import_node_fs6.default.existsSync(intent.original)) {
-          import_node_fs6.default.writeFileSync(intent.original, intent.after, { flag: "wx", mode: 384 });
-          import_node_fs6.default.chmodSync(intent.original, import_node_fs6.default.lstatSync(intent.path).mode & 511);
+        if (!import_node_fs7.default.existsSync(intent.original)) {
+          import_node_fs7.default.writeFileSync(intent.original, intent.after, { flag: "wx", mode: 384 });
+          import_node_fs7.default.chmodSync(intent.original, import_node_fs7.default.lstatSync(intent.path).mode & 511);
         }
         await exchangeInstallation(root2, intent.path, intent.original, trackWriter);
       }
@@ -8277,7 +8425,7 @@ function beginConfiguration(root2, changes, supervised, automatic = false, nativ
     }
     return () => {
       if (!saved.intents.every(check)) throw new Error("configuration changed before activation");
-      import_node_fs6.default.unlinkSync(marker);
+      import_node_fs7.default.unlinkSync(marker);
     };
   };
 }
@@ -8289,10 +8437,10 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 function codexState(home) {
-  const file = import_node_path6.default.join(home, ".codex/config.toml");
-  if (!import_node_fs7.default.lstatSync(file, { throwIfNoEntry: false })) return {};
+  const file = import_node_path7.default.join(home, ".codex/config.toml");
+  if (!import_node_fs8.default.lstatSync(file, { throwIfNoEntry: false })) return {};
   permission(file);
-  const parsed = (0, import_node_child_process5.spawnSync)("python3", ["-I", "-B", "-c", `
+  const parsed = (0, import_node_child_process6.spawnSync)("python3", ["-I", "-B", "-c", `
 import sys,json,tomllib
 c=tomllib.loads(sys.stdin.buffer.read().decode("utf8"))
 for section in [c,*c.get("profiles",{}).values()]:
@@ -8305,7 +8453,7 @@ for name,plugin in c.get("plugins",{}).items():
 hooks=c.get("hooks",{})
 if set(hooks)-{"state"}: sys.exit(3)
 print(json.dumps(hooks.get("state",{}),allow_nan=False))
-`], { input: import_node_fs7.default.readFileSync(file), encoding: "utf8", timeout: 5e3 });
+`], { input: import_node_fs8.default.readFileSync(file), encoding: "utf8", timeout: 5e3 });
   if (parsed.status === 2) throw new Error("Codex hooks disabled");
   if (parsed.status !== 0) throw new Error("unverified Codex hook configuration (requires Python 3.11+ and no conflicting owners)");
   const state = JSON.parse(parsed.stdout);
@@ -8352,13 +8500,13 @@ function bindingSnapshot(home, changes) {
       if (id.startsWith(change.path + ":session_start:") || id.startsWith(change.path + ":user_prompt_submit:")) throw new Error("unresolved Codex hook decision");
     }
   }
-  const hash = (0, import_node_crypto5.createHash)("sha256").update(canonical(evidence.sort())).digest("hex");
+  const hash = (0, import_node_crypto6.createHash)("sha256").update(canonical(evidence.sort())).digest("hex");
   return { hash, decisions };
 }
 
 // src/knowledge-loom/governance.ts
-var import_node_crypto6 = require("node:crypto");
-var import_node_fs8 = __toESM(require("node:fs"), 1);
+var import_node_crypto7 = require("node:crypto");
+var import_node_fs9 = __toESM(require("node:fs"), 1);
 function validateAuthority(vault) {
   const errors = validateContractData(vault.contract).filter((item) => item.severity === "error");
   if (errors.length) throw new ContractError(`invalid contract: ${errors.map((item) => item.message).join("; ")}`);
@@ -8369,7 +8517,7 @@ function validateAuthority(vault) {
   for (const view of Object.values(views)) if (isUnknownRecord(view)) files.push(view.path);
   for (const relative of files) {
     const resolved = resolveVaultPath(vault.root, relative);
-    if (!resolved || !import_node_fs8.default.statSync(resolved, { throwIfNoEntry: false })?.isFile()) throw new ContractError("contract file is missing or crosses the vault boundary");
+    if (!resolved || !import_node_fs9.default.statSync(resolved, { throwIfNoEntry: false })?.isFile()) throw new ContractError("contract file is missing or crosses the vault boundary");
   }
   const profiles = isUnknownRecord(contract.metadata_profiles) ? contract.metadata_profiles : {};
   const privacy = isUnknownRecord(contract.privacy) ? contract.privacy : {};
@@ -8395,13 +8543,13 @@ function governanceEvidence(vault, operation, options, issued = Date.now()) {
   ] : null;
   const registry = canonicalPath(options.registry ?? defaultRegistryPath());
   const files = [vault.contractPath, ...vault.contract.instruction_roots.map((relative) => resolveVaultPath(vault.root, relative))];
-  if (import_node_fs8.default.existsSync(registry)) files.push(registry);
+  if (import_node_fs9.default.existsSync(registry)) files.push(registry);
   if (options.resolution) {
-    const stat = import_node_fs8.default.lstatSync(options.resolution);
+    const stat = import_node_fs9.default.lstatSync(options.resolution);
     if (!stat.isFile() || stat.size > 262144) throw new ContractError("resolution must be a bounded JSON file");
     files.push(options.resolution);
   }
-  const digest2 = (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify([
+  const digest2 = (0, import_node_crypto7.createHash)("sha256").update(JSON.stringify([
     issued,
     options.session,
     operation,
@@ -8410,7 +8558,7 @@ function governanceEvidence(vault, operation, options, issued = Date.now()) {
     target,
     options.enable_inbound ? [remote, options.branch, !!options.apply] : null,
     !!options.resolution,
-    files.map((file) => [import_node_fs8.default.realpathSync(file), (0, import_node_crypto6.createHash)("sha256").update(import_node_fs8.default.readFileSync(file)).digest("hex")])
+    files.map((file) => [import_node_fs9.default.realpathSync(file), (0, import_node_crypto7.createHash)("sha256").update(import_node_fs9.default.readFileSync(file)).digest("hex")])
   ])).digest("hex");
   return issued + "." + digest2;
 }
@@ -8423,11 +8571,11 @@ function requireGovernance(vault, operation, options) {
 }
 
 // src/maintenance/runtime.ts
-var import_node_fs16 = __toESM(require("node:fs"), 1);
-var import_node_crypto12 = require("node:crypto");
-var import_node_path14 = __toESM(require("node:path"), 1);
-var import_node_os6 = __toESM(require("node:os"), 1);
-var import_node_child_process11 = require("node:child_process");
+var import_node_fs17 = __toESM(require("node:fs"), 1);
+var import_node_crypto13 = require("node:crypto");
+var import_node_path15 = __toESM(require("node:path"), 1);
+var import_node_os7 = __toESM(require("node:os"), 1);
+var import_node_child_process12 = require("node:child_process");
 
 // src/maintenance/version.ts
 function parseStableVersion(value) {
@@ -8447,23 +8595,23 @@ function compareVersions(a, b) {
 }
 
 // src/maintenance/bundle.ts
-var import_node_fs9 = __toESM(require("node:fs"), 1);
-var import_node_path7 = __toESM(require("node:path"), 1);
-var import_node_crypto7 = require("node:crypto");
-var import_node_child_process6 = require("node:child_process");
+var import_node_fs10 = __toESM(require("node:fs"), 1);
+var import_node_path8 = __toESM(require("node:path"), 1);
+var import_node_crypto8 = require("node:crypto");
+var import_node_child_process7 = require("node:child_process");
 var SKILLS = ["use-knowledge-vault", "init-knowledge-vault", "audit-knowledge-vault", "manage-current-focus"];
 function fingerprint(root2) {
-  const hash = (0, import_node_crypto7.createHash)("sha256");
+  const hash = (0, import_node_crypto8.createHash)("sha256");
   const visit = (directory) => {
-    for (const entry2 of import_node_fs9.default.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const candidate = import_node_path7.default.join(directory, entry2.name);
-      hash.update(JSON.stringify(import_node_path7.default.relative(root2, candidate)));
+    for (const entry2 of import_node_fs10.default.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const candidate = import_node_path8.default.join(directory, entry2.name);
+      hash.update(JSON.stringify(import_node_path8.default.relative(root2, candidate)));
       if (entry2.isDirectory()) {
         hash.update("directory");
         visit(candidate);
       } else if (entry2.isFile()) {
-        const contents = import_node_fs9.default.readFileSync(candidate);
-        hash.update(JSON.stringify(["file", contents.length, import_node_fs9.default.statSync(candidate).mode & 511]));
+        const contents = import_node_fs10.default.readFileSync(candidate);
+        hash.update(JSON.stringify(["file", contents.length, import_node_fs10.default.statSync(candidate).mode & 511]));
         hash.update(contents);
       } else throw new Error(`unsupported file in bundle: ${candidate}`);
     }
@@ -8472,51 +8620,51 @@ function fingerprint(root2) {
   return hash.digest("hex");
 }
 function validateBundle(root2) {
-  const manifest = JSON.parse(import_node_fs9.default.readFileSync(import_node_path7.default.join(root2, "package.json"), "utf8"));
+  const manifest = JSON.parse(import_node_fs10.default.readFileSync(import_node_path8.default.join(root2, "package.json"), "utf8"));
   if (!manifest || typeof manifest !== "object" || !("version" in manifest) || typeof manifest.version !== "string" || !isStableVersion(manifest.version)) throw new Error("invalid stable bundle version");
   let runner;
   const shared = /* @__PURE__ */ new Map();
   for (const name of SKILLS) {
-    const skill = import_node_path7.default.join(root2, "skills", name);
+    const skill = import_node_path8.default.join(root2, "skills", name);
     fingerprint(skill);
     const requiredFiles = ["licenses/yaml.txt", "references/protocol.md", "references/synchronization.md"];
     if (name === "init-knowledge-vault" || name === "audit-knowledge-vault") {
       for (const legacy of ["references/contract-schema.md", "references/governed/contract-schema.md"]) {
-        if (import_node_fs9.default.existsSync(import_node_path7.default.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
+        if (import_node_fs10.default.existsSync(import_node_path8.default.join(skill, legacy))) throw new Error("incompatible legacy contract schema layout");
       }
       requiredFiles.push("references/managed/contract-schema.md");
     }
     for (const required of requiredFiles) {
-      const file = import_node_path7.default.join(skill, required);
-      if (!import_node_fs9.default.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing bundle file: ${required}`);
-      const text = import_node_fs9.default.readFileSync(file, "utf8");
+      const file = import_node_path8.default.join(skill, required);
+      if (!import_node_fs10.default.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error(`missing bundle file: ${required}`);
+      const text = import_node_fs10.default.readFileSync(file, "utf8");
       if (!text.trim() || shared.has(required) && shared.get(required) !== text) throw new Error("incoherent bundle file: " + required);
       shared.set(required, text);
     }
-    if (!import_node_fs9.default.readFileSync(import_node_path7.default.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);
-    const script = import_node_path7.default.join(skill, "scripts", "knowledge-loom.mjs");
-    const contents = import_node_fs9.default.readFileSync(script, "utf8");
+    if (!import_node_fs10.default.readFileSync(import_node_path8.default.join(skill, "SKILL.md"), "utf8").includes(`name: ${name}`)) throw new Error(`invalid skill: ${name}`);
+    const script = import_node_path8.default.join(skill, "scripts", "knowledge-loom.mjs");
+    const contents = import_node_fs10.default.readFileSync(script, "utf8");
     if (runner !== void 0 && contents !== runner) throw new Error("incoherent bundle runners");
     runner = contents;
-    if ((0, import_node_child_process6.spawnSync)(process.execPath, ["--check", script], { timeout: 1e4 }).status !== 0) throw new Error("invalid bundle runner");
+    if ((0, import_node_child_process7.spawnSync)(process.execPath, ["--check", script], { timeout: 1e4 }).status !== 0) throw new Error("invalid bundle runner");
   }
   return manifest.version;
 }
 function copyBundle(source, destination) {
   validateBundle(source);
-  import_node_fs9.default.mkdirSync(destination, { recursive: true });
-  import_node_fs9.default.copyFileSync(import_node_path7.default.join(source, "package.json"), import_node_path7.default.join(destination, "package.json"));
-  for (const name of SKILLS) import_node_fs9.default.cpSync(import_node_path7.default.join(source, "skills", name), import_node_path7.default.join(destination, "skills", name), { recursive: true });
-  import_node_fs9.default.mkdirSync(import_node_path7.default.join(destination, "managed"), { recursive: true });
-  import_node_fs9.default.copyFileSync(import_node_path7.default.join(source, INTERFACE), import_node_path7.default.join(destination, INTERFACE));
-  import_node_fs9.default.copyFileSync(import_node_path7.default.join(source, RUNNER), import_node_path7.default.join(destination, RUNNER));
-  if (import_node_fs9.default.existsSync(import_node_path7.default.join(source, "data-integrity-advisories.json"))) import_node_fs9.default.copyFileSync(import_node_path7.default.join(source, "data-integrity-advisories.json"), import_node_path7.default.join(destination, "data-integrity-advisories.json"));
+  import_node_fs10.default.mkdirSync(destination, { recursive: true });
+  import_node_fs10.default.copyFileSync(import_node_path8.default.join(source, "package.json"), import_node_path8.default.join(destination, "package.json"));
+  for (const name of SKILLS) import_node_fs10.default.cpSync(import_node_path8.default.join(source, "skills", name), import_node_path8.default.join(destination, "skills", name), { recursive: true });
+  import_node_fs10.default.mkdirSync(import_node_path8.default.join(destination, "managed"), { recursive: true });
+  import_node_fs10.default.copyFileSync(import_node_path8.default.join(source, INTERFACE), import_node_path8.default.join(destination, INTERFACE));
+  import_node_fs10.default.copyFileSync(import_node_path8.default.join(source, RUNNER), import_node_path8.default.join(destination, RUNNER));
+  if (import_node_fs10.default.existsSync(import_node_path8.default.join(source, "data-integrity-advisories.json"))) import_node_fs10.default.copyFileSync(import_node_path8.default.join(source, "data-integrity-advisories.json"), import_node_path8.default.join(destination, "data-integrity-advisories.json"));
   validateBundle(destination);
 }
 function readAdvisories(root2) {
-  const file = import_node_path7.default.join(root2, "data-integrity-advisories.json");
-  if (!import_node_fs9.default.existsSync(file)) return [];
-  const data = JSON.parse(import_node_fs9.default.readFileSync(file, "utf8"));
+  const file = import_node_path8.default.join(root2, "data-integrity-advisories.json");
+  if (!import_node_fs10.default.existsSync(file)) return [];
+  const data = JSON.parse(import_node_fs10.default.readFileSync(file, "utf8"));
   if (!Array.isArray(data)) throw new Error("invalid data-integrity advisories");
   return data.map((item) => {
     if (!item || typeof item !== "object" || !("id" in item) || typeof item.id !== "string" || !("message" in item) || typeof item.message !== "string" || !("url" in item) || typeof item.url !== "string" || !item.url.startsWith("https://github.com/magickaichen/knowledge-loom/") || !("affectedVersions" in item) || !Array.isArray(item.affectedVersions) || !item.affectedVersions.every((version) => typeof version === "string" && isStableVersion(version))) throw new Error("invalid data-integrity advisory");
@@ -8525,14 +8673,14 @@ function readAdvisories(root2) {
 }
 
 // src/maintenance/maintenance.ts
-var import_node_child_process7 = require("node:child_process");
-var import_node_fs11 = __toESM(require("node:fs"), 1);
-var import_node_path9 = __toESM(require("node:path"), 1);
-var import_node_crypto9 = require("node:crypto");
+var import_node_child_process8 = require("node:child_process");
+var import_node_fs12 = __toESM(require("node:fs"), 1);
+var import_node_path10 = __toESM(require("node:path"), 1);
+var import_node_crypto10 = require("node:crypto");
 
 // src/maintenance/releases.ts
-var import_node_fs10 = __toESM(require("node:fs"), 1);
-var import_node_path8 = __toESM(require("node:path"), 1);
+var import_node_fs11 = __toESM(require("node:fs"), 1);
+var import_node_path9 = __toESM(require("node:path"), 1);
 
 // node_modules/fflate/esm/index.mjs
 var import_module = require("module");
@@ -9018,11 +9166,24 @@ function unzipSync(data, opts) {
 }
 
 // src/maintenance/releases.ts
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 function releaseMode(relative) {
   return relative.endsWith("/scripts/knowledge-loom.mjs") ? 493 : 420;
 }
 var REPOSITORY = "magickaichen/knowledge-loom";
+var API = `https://api.github.com/repos/${REPOSITORY}/`;
+function verifyOrigin(endpoint, value) {
+  const route2 = endpoint.split("?")[0].replace("git/ref/", "git/refs/");
+  const matches = (item) => {
+    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string") return false;
+    if (route2 !== "releases") return item.url === API + route2;
+    const prefix = API + "releases/";
+    return item.url.startsWith(prefix) && /^\d+$/.test(item.url.slice(prefix.length));
+  };
+  if (!(route2 === "releases" ? Array.isArray(value) && value.every(matches) : matches(value))) {
+    throw new Error("unsafe GitHub release origin");
+  }
+}
 async function download(url) {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(3e4), headers: { Accept: "application/vnd.github+json" } });
   if (!response.ok) throw new Error(`release request failed: HTTP ${response.status}`);
@@ -9044,17 +9205,26 @@ async function download(url) {
   return Buffer.concat(chunks);
 }
 async function json(endpoint) {
-  return JSON.parse(Buffer.from(await download(`https://api.github.com/repos/${REPOSITORY}/${endpoint}`)).toString("utf8"));
+  return JSON.parse(Buffer.from(await download(`${API}${endpoint}`)).toString("utf8"));
 }
 function record(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid release response");
   return value;
 }
-var githubReleases = {
+var GitHubReleases = class {
+  json;
+  constructor(home, authorized) {
+    const read = authorized ? githubReader(home) : void 0;
+    this.json = read ? async (endpoint) => {
+      const value = read(endpoint);
+      verifyOrigin(endpoint, value);
+      return value;
+    } : json;
+  }
   async list() {
     const releases = [];
     for (let page = 1; page <= 10; page++) {
-      const data = await json(`releases?per_page=100&page=${page}`);
+      const data = await this.json(`releases?per_page=100&page=${page}`);
       if (!Array.isArray(data)) throw new Error("invalid release listing");
       for (const item of data) {
         const release = record(item);
@@ -9064,26 +9234,26 @@ var githubReleases = {
       if (data.length < 100) return releases;
     }
     throw new Error("release listing exceeds pagination limit");
-  },
+  }
   async resolve(release) {
-    let reference = record(await json(`git/ref/tags/v${release.version}`));
+    let reference = record(await this.json(`git/ref/tags/v${release.version}`));
     for (let depth = 0; depth < 8; depth++) {
       const object = record(reference.object);
       if (typeof object.sha !== "string" || !/^[a-f0-9]{40}$/.test(object.sha)) throw new Error("invalid release revision");
       if (object.type === "commit") return { ...release, revision: object.sha };
       if (object.type !== "tag") throw new Error("release tag does not point to a commit");
-      reference = record(await json(`git/tags/${object.sha}`));
+      reference = record(await this.json(`git/tags/${object.sha}`));
     }
     throw new Error("release tag nesting exceeds limit");
-  },
+  }
   async stage(release, destination) {
     if (!/^[a-f0-9]{40}$/.test(release.revision)) throw new Error("release must resolve to a specific revision");
     const prefix = `knowledge-loom-${release.revision}/`;
     const include = (relative) => relative === INTERFACE || relative === RUNNER || relative === "package.json" || relative === "data-integrity-advisories.json" || SKILLS.some((name) => relative.startsWith(`skills/${name}/`));
-    const commit = record(await json(`git/commits/${release.revision}`));
+    const commit = record(await this.json(`git/commits/${release.revision}`));
     const tree = record(commit.tree).sha;
     if (commit.sha !== release.revision || typeof tree !== "string" || !/^[a-f0-9]{40}$/.test(tree)) throw new Error("release tree mismatch");
-    const listing = record(await json(`git/trees/${tree}?recursive=1`));
+    const listing = record(await this.json(`git/trees/${tree}?recursive=1`));
     if (listing.sha !== tree || listing.truncated !== false || !Array.isArray(listing.tree)) throw new Error("incomplete release tree");
     const expected = /* @__PURE__ */ new Map();
     for (const item of listing.tree) {
@@ -9107,14 +9277,14 @@ var githubReleases = {
     });
     for (const [name, contents] of Object.entries(files)) {
       const relative = name.slice(prefix.length);
-      const blob = (0, import_node_crypto8.createHash)("sha1").update(`blob ${contents.length}\0`).update(contents).digest("hex");
+      const blob = (0, import_node_crypto9.createHash)("sha1").update(`blob ${contents.length}\0`).update(contents).digest("hex");
       if (expected.get(relative) !== blob) throw new Error(`release integrity mismatch: ${relative}`);
       expected.delete(relative);
-      const target = import_node_path8.default.join(destination, relative);
-      import_node_fs10.default.mkdirSync(import_node_path8.default.dirname(target), { recursive: true });
-      import_node_fs10.default.writeFileSync(target, contents, { flag: "wx" });
-      import_node_fs10.default.chmodSync(target, releaseMode(relative));
-      if ((import_node_fs10.default.statSync(target).mode & 511) !== releaseMode(relative)) throw new Error("unsafe installed mode: " + relative);
+      const target = import_node_path9.default.join(destination, relative);
+      import_node_fs11.default.mkdirSync(import_node_path9.default.dirname(target), { recursive: true });
+      import_node_fs11.default.writeFileSync(target, contents, { flag: "wx" });
+      import_node_fs11.default.chmodSync(target, releaseMode(relative));
+      if ((import_node_fs11.default.statSync(target).mode & 511) !== releaseMode(relative)) throw new Error("unsafe installed mode: " + relative);
     }
     if (expected.size) throw new Error("missing release files");
   }
@@ -9126,97 +9296,97 @@ function sameSkills(a, b) {
   return SKILLS.every((name) => a.fingerprints[name] === b.fingerprints[name]);
 }
 function skillHashes(bundle) {
-  return Object.fromEntries(SKILLS.map((name) => [name, fingerprint(import_node_path9.default.join(bundle, "skills", name))]));
+  return Object.fromEntries(SKILLS.map((name) => [name, fingerprint(import_node_path10.default.join(bundle, "skills", name))]));
 }
 function flushDirectory(directory) {
-  const fd2 = import_node_fs11.default.openSync(directory, "r");
+  const fd2 = import_node_fs12.default.openSync(directory, "r");
   try {
-    import_node_fs11.default.fsyncSync(fd2);
+    import_node_fs12.default.fsyncSync(fd2);
   } finally {
-    import_node_fs11.default.closeSync(fd2);
+    import_node_fs12.default.closeSync(fd2);
   }
 }
 function switchBundle(root2, staged) {
-  const pointer = import_node_path9.default.join(root2, `current.${(0, import_node_crypto9.randomUUID)()}`);
-  import_node_fs11.default.symlinkSync(staged, pointer);
-  import_node_fs11.default.renameSync(pointer, import_node_path9.default.join(root2, "current"));
+  const pointer = import_node_path10.default.join(root2, `current.${(0, import_node_crypto10.randomUUID)()}`);
+  import_node_fs12.default.symlinkSync(staged, pointer);
+  import_node_fs12.default.renameSync(pointer, import_node_path10.default.join(root2, "current"));
   flushDirectory(root2);
 }
 function save(file, value) {
-  const temporary = `${file}.${(0, import_node_crypto9.randomUUID)()}.tmp`;
-  const fd2 = import_node_fs11.default.openSync(temporary, "wx", 384);
+  const temporary = `${file}.${(0, import_node_crypto10.randomUUID)()}.tmp`;
+  const fd2 = import_node_fs12.default.openSync(temporary, "wx", 384);
   try {
-    import_node_fs11.default.writeFileSync(fd2, JSON.stringify(value, null, 2));
-    import_node_fs11.default.fsyncSync(fd2);
+    import_node_fs12.default.writeFileSync(fd2, JSON.stringify(value, null, 2));
+    import_node_fs12.default.fsyncSync(fd2);
   } finally {
-    import_node_fs11.default.closeSync(fd2);
+    import_node_fs12.default.closeSync(fd2);
   }
-  import_node_fs11.default.renameSync(temporary, file);
-  flushDirectory(import_node_path9.default.dirname(file));
+  import_node_fs12.default.renameSync(temporary, file);
+  flushDirectory(import_node_path10.default.dirname(file));
 }
 function sealBindings(root2, supervised) {
-  const file = import_node_path9.default.join(root2, "state.json");
-  const state = JSON.parse(import_node_fs11.default.readFileSync(file, "utf8"));
+  const file = import_node_path10.default.join(root2, "state.json");
+  const state = JSON.parse(import_node_fs12.default.readFileSync(file, "utf8"));
   verifyTree(root2, state);
   verifyLinks(root2, state.links, state);
-  if (import_node_fs11.default.realpathSync(import_node_path9.default.join(root2, "current")) !== state.bundle || import_node_fs11.default.readFileSync(import_node_path9.default.join(root2, "maintenance.cjs"), "utf8") !== launcher) throw new Error("owner changed before activation");
-  state.bindingsHash = digest(import_node_path9.default.join(root2, "runtimes.json"));
+  if (import_node_fs12.default.realpathSync(import_node_path10.default.join(root2, "current")) !== state.bundle || import_node_fs12.default.readFileSync(import_node_path10.default.join(root2, "maintenance.cjs"), "utf8") !== launcher) throw new Error("owner changed before activation");
+  state.bindingsHash = digest(import_node_path10.default.join(root2, "runtimes.json"));
   delete state.completedExit;
   state.supervised = supervised;
   save(file, state);
 }
 function preserveDirectories(previous, candidate) {
   const visit = (before, after) => {
-    const original = import_node_fs11.default.lstatSync(before);
-    const next = import_node_fs11.default.lstatSync(after);
+    const original = import_node_fs12.default.lstatSync(before);
+    const next = import_node_fs12.default.lstatSync(after);
     if (!next.isDirectory() || original.uid !== next.uid || original.gid !== next.gid || (original.mode & 4095) !== (next.mode & 4095)) throw new Error("directory permissions changed: " + before);
-    for (const entry2 of import_node_fs11.default.readdirSync(before, { withFileTypes: true })) {
+    for (const entry2 of import_node_fs12.default.readdirSync(before, { withFileTypes: true })) {
       if (!entry2.isDirectory()) continue;
-      const target = import_node_path9.default.join(after, entry2.name);
-      if (import_node_fs11.default.existsSync(target)) visit(import_node_path9.default.join(before, entry2.name), target);
+      const target = import_node_path10.default.join(after, entry2.name);
+      if (import_node_fs12.default.existsSync(target)) visit(import_node_path10.default.join(before, entry2.name), target);
     }
   };
   visit(previous, candidate);
 }
 function verifyTree(root2, active) {
-  if (import_node_path9.default.dirname(active.bundle) !== import_node_path9.default.join(root2, "bundles") || import_node_fs11.default.realpathSync(active.bundle) !== active.bundle || fingerprint(active.bundle) !== active.tree) throw new Error("local modification in managed bundle; inspect installation");
+  if (import_node_path10.default.dirname(active.bundle) !== import_node_path10.default.join(root2, "bundles") || import_node_fs12.default.realpathSync(active.bundle) !== active.bundle || fingerprint(active.bundle) !== active.tree) throw new Error("local modification in managed bundle; inspect installation");
 }
 function verifyLinks(root2, links, active) {
   for (const link of links) {
-    const name = import_node_path9.default.basename(link.target);
-    const expected = import_node_path9.default.join(root2, "current", "skills", name);
-    if (!import_node_fs11.default.lstatSync(link.target).isSymbolicLink() || import_node_fs11.default.readlinkSync(link.target) !== expected || fingerprint(link.target) !== active.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
+    const name = import_node_path10.default.basename(link.target);
+    const expected = import_node_path10.default.join(root2, "current", "skills", name);
+    if (!import_node_fs12.default.lstatSync(link.target).isSymbolicLink() || import_node_fs12.default.readlinkSync(link.target) !== expected || fingerprint(link.target) !== active.fingerprints[name]) throw new Error(`local modification collision: ${link.target}`);
   }
 }
 function installationRoute(target) {
-  let directory = import_node_path9.default.dirname(target);
+  let directory = import_node_path10.default.dirname(target);
   while (true) {
     for (const file of ["skills-lock.json", ".skill-lock.json"]) {
-      const candidate = import_node_path9.default.join(directory, file);
-      if (!import_node_fs11.default.existsSync(candidate)) continue;
-      const metadata = JSON.parse(import_node_fs11.default.readFileSync(candidate, "utf8"));
-      if (metadata && typeof metadata === "object" && "skills" in metadata && metadata.skills && typeof metadata.skills === "object" && import_node_path9.default.basename(target) in metadata.skills) return "skills-cli";
+      const candidate = import_node_path10.default.join(directory, file);
+      if (!import_node_fs12.default.existsSync(candidate)) continue;
+      const metadata = JSON.parse(import_node_fs12.default.readFileSync(candidate, "utf8"));
+      if (metadata && typeof metadata === "object" && "skills" in metadata && metadata.skills && typeof metadata.skills === "object" && import_node_path10.default.basename(target) in metadata.skills) return "skills-cli";
     }
-    const parent = import_node_path9.default.dirname(directory);
+    const parent = import_node_path10.default.dirname(directory);
     if (parent === directory) break;
     directory = parent;
   }
-  return import_node_fs11.default.lstatSync(target).isSymbolicLink() ? "symlink" : "copy";
+  return import_node_fs12.default.lstatSync(target).isSymbolicLink() ? "symlink" : "copy";
 }
 async function finishAdoption(root2, state, trackWriter) {
-  const current = import_node_path9.default.join(root2, "current");
-  if (!import_node_fs11.default.lstatSync(current, { throwIfNoEntry: false })) import_node_fs11.default.symlinkSync(state.bundle, current);
-  else if (import_node_fs11.default.realpathSync(current) !== state.bundle) throw new Error("unexpected bootstrap pointer");
+  const current = import_node_path10.default.join(root2, "current");
+  if (!import_node_fs12.default.lstatSync(current, { throwIfNoEntry: false })) import_node_fs12.default.symlinkSync(state.bundle, current);
+  else if (import_node_fs12.default.realpathSync(current) !== state.bundle) throw new Error("unexpected bootstrap pointer");
   for (const link of state.links) {
-    const expected = import_node_path9.default.join(root2, "current", "skills", import_node_path9.default.basename(link.target));
-    const existing = import_node_fs11.default.lstatSync(link.target, { throwIfNoEntry: false });
-    if (existing?.isSymbolicLink() && import_node_fs11.default.readlinkSync(link.target) === expected) continue;
-    if (!existing || fingerprint(link.target) !== state.fingerprints[import_node_path9.default.basename(link.target)] || (existing.isSymbolicLink() ? import_node_fs11.default.readlinkSync(link.target) : void 0) !== link.originalLink) throw new Error(`local modification during adoption: ${link.target}`);
-    const prepared = import_node_fs11.default.lstatSync(link.backup, { throwIfNoEntry: false });
-    if (prepared && (!prepared.isSymbolicLink() || import_node_fs11.default.readlinkSync(link.backup) !== expected)) throw new Error(`adoption backup collision: ${link.backup}`);
+    const expected = import_node_path10.default.join(root2, "current", "skills", import_node_path10.default.basename(link.target));
+    const existing = import_node_fs12.default.lstatSync(link.target, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink() && import_node_fs12.default.readlinkSync(link.target) === expected) continue;
+    if (!existing || fingerprint(link.target) !== state.fingerprints[import_node_path10.default.basename(link.target)] || (existing.isSymbolicLink() ? import_node_fs12.default.readlinkSync(link.target) : void 0) !== link.originalLink) throw new Error(`local modification during adoption: ${link.target}`);
+    const prepared = import_node_fs12.default.lstatSync(link.backup, { throwIfNoEntry: false });
+    if (prepared && (!prepared.isSymbolicLink() || import_node_fs12.default.readlinkSync(link.backup) !== expected)) throw new Error(`adoption backup collision: ${link.backup}`);
     if (!prepared) {
-      import_node_fs11.default.mkdirSync(import_node_path9.default.dirname(link.backup), { recursive: true });
-      import_node_fs11.default.symlinkSync(expected, link.backup);
+      import_node_fs12.default.mkdirSync(import_node_path10.default.dirname(link.backup), { recursive: true });
+      import_node_fs12.default.symlinkSync(expected, link.backup);
     }
     await exchangeInstallation(root2, link.target, link.backup, trackWriter);
   }
@@ -9227,19 +9397,19 @@ function applicableAdvisories(installed, loadedVersion) {
   return (installed.advisories ?? []).filter((advisory) => advisory.affectedVersions.includes(installed.installedVersion) || loadedVersion !== void 0 && advisory.affectedVersions.includes(loadedVersion));
 }
 function inspectRelease(home, loadedVersion, now) {
-  const root2 = import_node_path9.default.join(import_node_fs11.default.realpathSync(home), ".local/share/knowledge-loom");
-  const file = import_node_path9.default.join(root2, "state.json");
-  const base = { entryPoint: import_node_path9.default.join(root2, "maintenance.cjs"), loadedVersion: loadedVersion ?? "unknown" };
-  if (!import_node_fs11.default.existsSync(file)) return { ...base, status: "not-bootstrapped", installedVersion: "unknown", advisories: [] };
-  const state = JSON.parse(import_node_fs11.default.readFileSync(file, "utf8"));
-  const current = import_node_fs11.default.realpathSync(import_node_path9.default.join(root2, "current"));
+  const root2 = import_node_path10.default.join(import_node_fs12.default.realpathSync(home), ".local/share/knowledge-loom");
+  const file = import_node_path10.default.join(root2, "state.json");
+  const base = { entryPoint: import_node_path10.default.join(root2, "maintenance.cjs"), loadedVersion: loadedVersion ?? "unknown" };
+  if (!import_node_fs12.default.existsSync(file)) return { ...base, status: "not-bootstrapped", installedVersion: "unknown", advisories: [] };
+  const state = JSON.parse(import_node_fs12.default.readFileSync(file, "utf8"));
+  const current = import_node_fs12.default.realpathSync(import_node_path10.default.join(root2, "current"));
   const installed = state;
   if (state.schema !== 1 || installed.bundle !== current || state.adopting) throw new Error("cannot verify current installation without recovery");
-  if (state.pending || import_node_fs11.default.existsSync(import_node_path9.default.join(root2, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
+  if (state.pending || import_node_fs12.default.existsSync(import_node_path10.default.join(root2, "configuring"))) throw new Error("pending installation; resume authorized setup or use");
   verifyTree(root2, installed);
-  const receipt = import_node_path9.default.join(root2, "runtimes.json");
-  if ((state.bindingsHash || import_node_fs11.default.existsSync(receipt)) && digest(receipt) !== state.bindingsHash) throw new Error("runtime ownership changed");
-  if ((import_node_fs11.default.lstatSync(base.entryPoint).mode & 511) !== 384 || import_node_fs11.default.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
+  const receipt = import_node_path10.default.join(root2, "runtimes.json");
+  if ((state.bindingsHash || import_node_fs12.default.existsSync(receipt)) && digest(receipt) !== state.bindingsHash) throw new Error("runtime ownership changed");
+  if ((import_node_fs12.default.lstatSync(base.entryPoint).mode & 511) !== 384 || import_node_fs12.default.readFileSync(base.entryPoint, "utf8") !== launcher) throw new Error("maintenance owner changed");
   verifyLinks(root2, state.links, installed);
   const checked = installed.lastCheck;
   const stale = state.checkRequested || state.recovery || state.attempt !== void 0 || checked !== void 0 && (now < checked || now - checked >= RELEASE_INTERVAL);
@@ -9250,8 +9420,8 @@ function inspectRelease(home, loadedVersion, now) {
     supervised: !!state.supervised,
     preparedVersion: state.prepared?.installedVersion,
     recovery: state.recovery,
-    generation: import_node_path9.default.basename(current),
-    skillRoot: import_node_path9.default.join(current, "skills"),
+    generation: import_node_path10.default.basename(current),
+    skillRoot: import_node_path10.default.join(current, "skills"),
     installations: state.links,
     installedVersion: installed.installedVersion,
     installedRevision: installed.installedRevision,
@@ -9264,17 +9434,17 @@ async function maintain(options, ports = {}) {
   return withInstallation(options, ports, (check2) => check2());
 }
 async function withInstallation(options, ports, work) {
-  const root2 = import_node_path9.default.join(import_node_fs11.default.realpathSync(options.home), ".local", "share", "knowledge-loom");
+  const root2 = import_node_path10.default.join(import_node_fs12.default.realpathSync(options.home), ".local", "share", "knowledge-loom");
   const unavailable = (status) => work(async () => ({
     status,
     installedVersion: "unknown",
     loadedVersion: options.loadedVersion ?? "unknown",
-    entryPoint: import_node_path9.default.join(root2, "maintenance.cjs")
+    entryPoint: import_node_path10.default.join(root2, "maintenance.cjs")
   }));
-  if (options.command !== "bootstrap" && !import_node_fs11.default.existsSync(root2)) return unavailable("not-bootstrapped");
-  import_node_fs11.default.mkdirSync(root2, { recursive: true });
-  const lock = import_node_path9.default.join(root2, "lock.git");
-  if (!import_node_fs11.default.existsSync(import_node_path9.default.join(lock, "HEAD")) && (0, import_node_child_process7.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize installation lock");
+  if (options.command !== "bootstrap" && !import_node_fs12.default.existsSync(root2)) return unavailable("not-bootstrapped");
+  import_node_fs12.default.mkdirSync(root2, { recursive: true });
+  const lock = import_node_path10.default.join(root2, "lock.git");
+  if (!import_node_fs12.default.existsSync(import_node_path10.default.join(lock, "HEAD")) && (0, import_node_child_process8.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize installation lock");
   const acquired = await withVaultLock(lock, async (trackWriter) => {
     if (options.nativeSetup && !nativeIdle()) throw new Error("native clients busy or unknown");
     const exclusive = options.command === "bootstrap";
@@ -9283,38 +9453,38 @@ async function withInstallation(options, ports, work) {
     try {
       return await work(() => maintainLocked(options, ports, trackWriter), trackWriter);
     } finally {
-      if (fd2 !== void 0) import_node_fs11.default.closeSync(fd2);
+      if (fd2 !== void 0) import_node_fs12.default.closeSync(fd2);
     }
   }, options.lockWaitMs ?? 2e3);
   if (!acquired.acquired && options.setup) throw new Error("installation busy; retry setup later");
   return acquired.acquired ? acquired.value : unavailable("busy");
 }
 async function maintainLocked(options, ports, trackWriter) {
-  const root2 = import_node_path9.default.join(import_node_fs11.default.realpathSync(options.home), ".local", "share", "knowledge-loom");
-  const entryPoint = import_node_path9.default.join(root2, "maintenance.cjs");
-  const stateFile = import_node_path9.default.join(root2, "state.json");
+  const root2 = import_node_path10.default.join(import_node_fs12.default.realpathSync(options.home), ".local", "share", "knowledge-loom");
+  const entryPoint = import_node_path10.default.join(root2, "maintenance.cjs");
+  const stateFile = import_node_path10.default.join(root2, "state.json");
   const result = (status, version) => ({ status, installedVersion: version, loadedVersion: options.loadedVersion ?? "unknown", entryPoint });
-  if (options.command === "bootstrap" && !import_node_fs11.default.existsSync(stateFile)) {
+  if (options.command === "bootstrap" && !import_node_fs12.default.existsSync(stateFile)) {
     if (!options.source || !options.targets?.length) throw new Error("bootstrap requires source and targets");
-    if ((0, import_node_child_process7.spawnSync)("python3", ["--version"], { timeout: 1e4 }).status !== 0) throw new Error("bootstrap requires Python 3 for atomic adoption");
+    if ((0, import_node_child_process8.spawnSync)("python3", ["--version"], { timeout: 1e4 }).status !== 0) throw new Error("bootstrap requires Python 3 for atomic adoption");
     const version = validateBundle(options.source);
     const links = [];
     for (const directory of options.targets) {
       for (const name of SKILLS) {
-        const target = import_node_path9.default.join(import_node_fs11.default.realpathSync(directory), name);
-        const canonical2 = import_node_fs11.default.realpathSync(target);
+        const target = import_node_path10.default.join(import_node_fs12.default.realpathSync(directory), name);
+        const canonical2 = import_node_fs12.default.realpathSync(target);
         if (/[\\/](?:\.codex|\.claude)[\\/]plugins[\\/]/.test(canonical2)) throw new Error(`plugin installation requires its owner to update: ${target}`);
-        if (fingerprint(target) !== fingerprint(import_node_path9.default.join(options.source, "skills", name))) throw new Error(`local modification collision: ${target}`);
-        links.push({ target, backup: import_node_path9.default.join(root2, "backups", String(links.length), name), route: installationRoute(target), ...import_node_fs11.default.lstatSync(target).isSymbolicLink() ? { originalLink: import_node_fs11.default.readlinkSync(target) } : {} });
+        if (fingerprint(target) !== fingerprint(import_node_path10.default.join(options.source, "skills", name))) throw new Error(`local modification collision: ${target}`);
+        links.push({ target, backup: import_node_path10.default.join(root2, "backups", String(links.length), name), route: installationRoute(target), ...import_node_fs12.default.lstatSync(target).isSymbolicLink() ? { originalLink: import_node_fs12.default.readlinkSync(target) } : {} });
       }
     }
-    import_node_fs11.default.mkdirSync(root2, { recursive: true });
-    const bundle = import_node_path9.default.join(root2, "bundles", (0, import_node_crypto9.randomUUID)());
+    import_node_fs12.default.mkdirSync(root2, { recursive: true });
+    const bundle = import_node_path10.default.join(root2, "bundles", (0, import_node_crypto10.randomUUID)());
     copyBundle(options.source, bundle);
-    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(import_node_path9.default.join(bundle, RUNNER))) throw new Error("bootstrap runner differs from release");
+    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(import_node_path10.default.join(bundle, RUNNER))) throw new Error("bootstrap runner differs from release");
     const runnerHash = probe(bundle);
-    if (import_node_fs11.default.existsSync(entryPoint) && import_node_fs11.default.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner collision");
-    if (!import_node_fs11.default.existsSync(entryPoint)) import_node_fs11.default.writeFileSync(entryPoint, launcher, { flag: "wx", mode: 384 });
+    if (import_node_fs12.default.existsSync(entryPoint) && import_node_fs12.default.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner collision");
+    if (!import_node_fs12.default.existsSync(entryPoint)) import_node_fs12.default.writeFileSync(entryPoint, launcher, { flag: "wx", mode: 384 });
     const fingerprints = skillHashes(bundle);
     const state2 = { schema: 1, supervised: !!options.supervised, tree: fingerprint(bundle), runnerHash, advisories: readAdvisories(bundle), adopting: true, links, installedVersion: version, bundle, fingerprints };
     save(stateFile, state2);
@@ -9322,40 +9492,40 @@ async function maintainLocked(options, ports, trackWriter) {
     save(stateFile, state2);
     return { ...result("bootstrapped", version), installations: links };
   }
-  if (!import_node_fs11.default.existsSync(stateFile)) return result("not-bootstrapped", "unknown");
-  const state = JSON.parse(import_node_fs11.default.readFileSync(stateFile, "utf8"));
+  if (!import_node_fs12.default.existsSync(stateFile)) return result("not-bootstrapped", "unknown");
+  const state = JSON.parse(import_node_fs12.default.readFileSync(stateFile, "utf8"));
   if (state.schema !== 1) throw new Error("unsupported installation schema");
-  const binding2 = import_node_path9.default.join(root2, "runtimes.json");
+  const binding2 = import_node_path10.default.join(root2, "runtimes.json");
   const native = options.afterStart !== void 0;
   if (options.resumeStart && (!native || !state.pending || state.nativePending !== options.afterStart)) throw new Error("no matching interrupted activation");
   function verifyNative() {
     if (!native) return;
-    if (state.supervised || !state.bindingsHash || options.afterStart !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.pin !== void 0 || JSON.parse(import_node_fs11.default.readFileSync(binding2, "utf8")).native !== true || options.bootstrapRunner !== import_node_path9.default.join(options.resumeStart ? import_node_fs11.default.realpathSync(import_node_path9.default.join(root2, "current")) : state.bundle, RUNNER)) throw new Error("native authorization or generation changed");
+    if (state.supervised || !state.bindingsHash || options.afterStart !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.pin !== void 0 || JSON.parse(import_node_fs12.default.readFileSync(binding2, "utf8")).native !== true || options.bootstrapRunner !== import_node_path10.default.join(options.resumeStart ? import_node_fs12.default.realpathSync(import_node_path10.default.join(root2, "current")) : state.bundle, RUNNER)) throw new Error("native authorization or generation changed");
   }
   verifyNative();
   if (options.afterSession !== void 0) {
-    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash || options.afterSession !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.pin !== void 0 || JSON.parse(import_node_fs11.default.readFileSync(binding2, "utf8")).automatic !== true) {
+    if (!state.supervised || state.pending || state.adopting || !state.bindingsHash || options.afterSession !== state.bindingsHash || digest(binding2) !== state.bindingsHash || options.pin !== void 0 || JSON.parse(import_node_fs12.default.readFileSync(binding2, "utf8")).automatic !== true) {
       throw new Error("session authorization changed; retry from a new session");
     }
   }
-  const pointerPath = import_node_path9.default.join(root2, "current");
+  const pointerPath = import_node_path10.default.join(root2, "current");
   const verifyOwner = (active, executing = true) => {
     ports.checkScope?.();
     verifyTree(root2, active);
-    if (!import_node_fs11.default.lstatSync(entryPoint).isFile() || (import_node_fs11.default.lstatSync(entryPoint).mode & 511) !== 384 || import_node_fs11.default.readFileSync(entryPoint, "utf8") !== launcher || import_node_fs11.default.realpathSync(pointerPath) !== active.bundle || digest(import_node_path9.default.join(active.bundle, RUNNER)) !== active.runnerHash || executing && ports.executable && !ports.executable.equals(import_node_fs11.default.readFileSync(import_node_path9.default.join(active.bundle, RUNNER)))) {
+    if (!import_node_fs12.default.lstatSync(entryPoint).isFile() || (import_node_fs12.default.lstatSync(entryPoint).mode & 511) !== 384 || import_node_fs12.default.readFileSync(entryPoint, "utf8") !== launcher || import_node_fs12.default.realpathSync(pointerPath) !== active.bundle || digest(import_node_path10.default.join(active.bundle, RUNNER)) !== active.runnerHash || executing && ports.executable && !ports.executable.equals(import_node_fs12.default.readFileSync(import_node_path10.default.join(active.bundle, RUNNER)))) {
       throw new Error("external maintenance owner differs; complete setup before updating skills");
     }
     verifyLinks(root2, state.links, active);
-    if (!options.setup && (state.bindingsHash || import_node_fs11.default.existsSync(binding2))) {
+    if (!options.setup && (state.bindingsHash || import_node_fs12.default.existsSync(binding2))) {
       if (digest(binding2) !== state.bindingsHash) throw new Error("runtime ownership changed; repeat setup");
       probe(active.bundle, options.home);
     }
   };
-  if (!options.setup && import_node_fs11.default.existsSync(import_node_path9.default.join(root2, "configuring"))) throw new Error("incomplete setup; resume from verified release");
-  if (options.command === "use" && ports.executable && import_node_fs11.default.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner differs; complete setup");
-  if (options.afterSession !== void 0 && options.bootstrapRunner !== import_node_path9.default.join(state.bundle, RUNNER)) {
+  if (!options.setup && import_node_fs12.default.existsSync(import_node_path10.default.join(root2, "configuring"))) throw new Error("incomplete setup; resume from verified release");
+  if (options.command === "use" && ports.executable && import_node_fs12.default.readFileSync(entryPoint, "utf8") !== launcher) throw new Error("external owner differs; complete setup");
+  if (options.afterSession !== void 0 && options.bootstrapRunner !== import_node_path10.default.join(state.bundle, RUNNER)) {
     const completed = state.completedExit;
-    if (!completed || completed.to !== state.bundle || options.bootstrapRunner !== import_node_path9.default.join(completed.from, RUNNER) || !state.installedRevision || state.attempt !== void 0 || state.recovery || state.prepared || state.checkRequested) {
+    if (!completed || completed.to !== state.bundle || options.bootstrapRunner !== import_node_path10.default.join(completed.from, RUNNER) || !state.installedRevision || state.attempt !== void 0 || state.recovery || state.prepared || state.checkRequested) {
       throw new Error("session generation changed without a matching completed update; inspect status");
     }
     verifyOwner(state, false);
@@ -9374,7 +9544,7 @@ async function maintainLocked(options, ports, trackWriter) {
     try {
       if (native && !state.nativePending) throw new Error("unrecognized interrupted activation");
       if (state.nativePending) {
-        if (state.nativePending !== state.bindingsHash || digest(binding2) !== state.nativePending || JSON.parse(import_node_fs11.default.readFileSync(binding2, "utf8")).native !== true || !sameSkills(state, state.pending))
+        if (state.nativePending !== state.bindingsHash || digest(binding2) !== state.nativePending || JSON.parse(import_node_fs12.default.readFileSync(binding2, "utf8")).native !== true || !sameSkills(state, state.pending))
           throw new Error("interrupted native authorization changed");
         verifyTree(root2, state);
         verifyTree(root2, state.pending);
@@ -9384,7 +9554,7 @@ async function maintainLocked(options, ports, trackWriter) {
         }
         verifyNative();
       }
-      const current = import_node_fs11.default.realpathSync(import_node_path9.default.join(root2, "current"));
+      const current = import_node_fs12.default.realpathSync(import_node_path10.default.join(root2, "current"));
       if (current === state.pending.bundle) {
         verifyOwner(state.pending);
         if (!state.pending.installedRevision) {
@@ -9407,7 +9577,7 @@ async function maintainLocked(options, ports, trackWriter) {
       recovered = true;
       if (options.resumeStart) return result("recovered", state.installedVersion);
     } finally {
-      if (fd2 !== void 0) import_node_fs11.default.closeSync(fd2);
+      if (fd2 !== void 0) import_node_fs12.default.closeSync(fd2);
     }
   }
   if (state.attempt !== void 0) {
@@ -9416,21 +9586,21 @@ async function maintainLocked(options, ports, trackWriter) {
     save(stateFile, state);
     recovered = true;
   }
-  const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" && state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" && options.source && validateBundle(options.source) === "0.12.2";
+  const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" && state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" && options.source && validateBundle(options.source) === "0.12.3";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root2, state);
     verifyLinks(root2, state.links, state);
-    if (import_node_fs11.default.realpathSync(pointerPath) !== state.bundle || import_node_fs11.default.readFileSync(entryPoint, "utf8") !== launcher && !(legacyPatch && digest(entryPoint) === previousLauncher)) throw new Error("installation changed before setup");
+    if (import_node_fs12.default.realpathSync(pointerPath) !== state.bundle || import_node_fs12.default.readFileSync(entryPoint, "utf8") !== launcher && !(legacyPatch && digest(entryPoint) === previousLauncher)) throw new Error("installation changed before setup");
   }
   if (options.command === "bootstrap" && options.targets?.length) {
     const added = [];
     for (const directory of options.targets) for (const name of SKILLS) {
-      const target = import_node_path9.default.join(import_node_fs11.default.realpathSync(directory), name);
+      const target = import_node_path10.default.join(import_node_fs12.default.realpathSync(directory), name);
       if (state.links.some((link) => link.target === target)) continue;
-      if (/[\\/](?:\.codex|\.claude)[\\/]plugins[\\/]/.test(import_node_fs11.default.realpathSync(target))) throw new Error(`plugin installation requires its owner to update: ${target}`);
+      if (/[\\/](?:\.codex|\.claude)[\\/]plugins[\\/]/.test(import_node_fs12.default.realpathSync(target))) throw new Error(`plugin installation requires its owner to update: ${target}`);
       if (fingerprint(target) !== state.fingerprints[name]) throw new Error(`local modification collision: ${target}`);
-      added.push({ target, backup: import_node_path9.default.join(root2, "backups", String(state.links.length + added.length), name), route: installationRoute(target), ...import_node_fs11.default.lstatSync(target).isSymbolicLink() ? { originalLink: import_node_fs11.default.readlinkSync(target) } : {} });
+      added.push({ target, backup: import_node_path10.default.join(root2, "backups", String(state.links.length + added.length), name), route: installationRoute(target), ...import_node_fs12.default.lstatSync(target).isSymbolicLink() ? { originalLink: import_node_fs12.default.readlinkSync(target) } : {} });
     }
     if (added.length) {
       state.links.push(...added);
@@ -9442,30 +9612,30 @@ async function maintainLocked(options, ports, trackWriter) {
   }
   if (options.setup && options.source && (!state.runnerHash || legacyPatch)) {
     if (state.pin && state.pin !== validateBundle(options.source)) throw new Error("existing release pin prevents migration");
-    if (import_node_fs11.default.realpathSync(pointerPath) !== state.bundle) throw new Error("unexpected current bundle");
+    if (import_node_fs12.default.realpathSync(pointerPath) !== state.bundle) throw new Error("unexpected current bundle");
     verifyLinks(root2, state.links, state);
-    const staged = import_node_path9.default.join(root2, "bundles", (0, import_node_crypto9.randomUUID)());
-    import_node_fs11.default.mkdirSync(staged);
-    const created = import_node_fs11.default.lstatSync(staged);
+    const staged = import_node_path10.default.join(root2, "bundles", (0, import_node_crypto10.randomUUID)());
+    import_node_fs12.default.mkdirSync(staged);
+    const created = import_node_fs12.default.lstatSync(staged);
     copyBundle(options.source, staged);
-    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(import_node_path9.default.join(staged, RUNNER))) throw new Error("setup runner differs from source");
+    if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(import_node_path10.default.join(staged, RUNNER))) throw new Error("setup runner differs from source");
     const runnerHash = probe(staged);
     const candidate = { tree: fingerprint(staged), runnerHash, advisories: [...state.advisories ?? [], ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
     if (legacyPatch && !sameSkills(candidate, state)) throw new Error("legacy recovery requires identical skills");
     preserveDirectories(state.bundle, staged);
     if (options.nativeSetup && !nativeIdle()) {
-      const observed = import_node_fs11.default.lstatSync(staged);
-      if (observed.dev !== created.dev || observed.ino !== created.ino || fingerprint(staged) !== candidate.tree || import_node_fs11.default.realpathSync(pointerPath) !== state.bundle) throw new Error("staging changed; preserve for inspection");
-      import_node_fs11.default.rmSync(staged, { recursive: true });
+      const observed = import_node_fs12.default.lstatSync(staged);
+      if (observed.dev !== created.dev || observed.ino !== created.ino || fingerprint(staged) !== candidate.tree || import_node_fs12.default.realpathSync(pointerPath) !== state.bundle) throw new Error("staging changed; preserve for inspection");
+      import_node_fs12.default.rmSync(staged, { recursive: true });
       throw new Error("native clients busy or unknown");
     }
     delete state.prepared;
     delete state.recovery;
-    const prepared = import_node_path9.default.join(root2, (0, import_node_crypto9.randomUUID)());
-    if (import_node_fs11.default.readFileSync(entryPoint, "utf8") !== launcher) {
+    const prepared = import_node_path10.default.join(root2, (0, import_node_crypto10.randomUUID)());
+    if (import_node_fs12.default.readFileSync(entryPoint, "utf8") !== launcher) {
       const legacy = legacyPatch ? previousLauncher : "cdb4710b526c45736ba58756e65a6792a4d5adde1e9c3732b050290860b1c981";
       if (digest(entryPoint) !== legacy) throw new Error("unknown maintenance owner; preserve it and inspect before migration");
-      import_node_fs11.default.writeFileSync(prepared, launcher, { mode: 384 });
+      import_node_fs12.default.writeFileSync(prepared, launcher, { mode: 384 });
       await exchangeInstallation(root2, entryPoint, prepared, trackWriter);
       if (digest(prepared) !== legacy) throw new Error("entry changed during migration; preserved at " + prepared);
     }
@@ -9481,7 +9651,7 @@ async function maintainLocked(options, ports, trackWriter) {
     save(stateFile, state);
   }
   const report = (status) => {
-    const installed = state.pending && import_node_fs11.default.realpathSync(import_node_path9.default.join(root2, "current")) === state.pending.bundle ? state.pending : state;
+    const installed = state.pending && import_node_fs12.default.realpathSync(import_node_path10.default.join(root2, "current")) === state.pending.bundle ? state.pending : state;
     return {
       ...result(status, installed.installedVersion),
       activation: "unverified",
@@ -9548,7 +9718,7 @@ async function maintainLocked(options, ports, trackWriter) {
       save(stateFile, state);
       return report("updated");
     } finally {
-      import_node_fs11.default.closeSync(fd2);
+      import_node_fs12.default.closeSync(fd2);
     }
   }
   let pause = true;
@@ -9564,15 +9734,17 @@ async function maintainLocked(options, ports, trackWriter) {
     if (!state.checkRequested && state.lastCheck !== void 0 && now - state.lastCheck < RELEASE_INTERVAL) return report("not-due");
     state.attempt = now;
     save(stateFile, state);
-    const releases = ports.releases ?? githubReleases;
     pause = false;
+    const grant = state.bindingsHash && JSON.parse(import_node_fs12.default.readFileSync(binding2, "utf8")).github;
+    if (state.bindingsHash && digest(binding2) !== state.bindingsHash) throw new Error("runtime ownership changed");
+    const releases = ports.releases ?? new GitHubReleases(options.home, grant !== void 0 && grant === githubGrant(root2));
     const stable = (await releases.list()).filter((release) => release.published && !release.prerelease && isStableVersion(release.version));
     let selected = state.pin ? stable.find((release) => release.version === state.pin) : stable.sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!selected) throw new Error("no matching published stable release");
     if (releases.resolve) selected = await releases.resolve(selected);
     if (!/^[a-f0-9]{40}$/.test(selected.revision)) throw new Error("release must resolve to a specific revision");
-    const staged = import_node_path9.default.join(root2, "bundles", (0, import_node_crypto9.randomUUID)());
-    import_node_fs11.default.mkdirSync(staged, { recursive: true });
+    const staged = import_node_path10.default.join(root2, "bundles", (0, import_node_crypto10.randomUUID)());
+    import_node_fs12.default.mkdirSync(staged, { recursive: true });
     await releases.stage(selected, staged);
     pause = true;
     if (validateBundle(staged) !== selected.version) throw new Error("release version mismatch");
@@ -9582,9 +9754,9 @@ async function maintainLocked(options, ports, trackWriter) {
     if (fingerprint(staged) !== tree) throw new Error("candidate changed during probe");
     verifyOwner(state);
     if (selected.version === state.installedVersion || !state.pin && compareVersions(selected.version, state.installedVersion) < 0) {
-      const sameBundle = selected.version === state.installedVersion && runnerHash === state.runnerHash && SKILLS.every((name) => fingerprint(import_node_path9.default.join(staged, "skills", name)) === fingerprint(import_node_path9.default.join(state.bundle, "skills", name)));
+      const sameBundle = selected.version === state.installedVersion && runnerHash === state.runnerHash && SKILLS.every((name) => fingerprint(import_node_path10.default.join(staged, "skills", name)) === fingerprint(import_node_path10.default.join(state.bundle, "skills", name)));
       if (selected.version === state.installedVersion && !sameBundle) throw new Error("release integrity mismatch at installed version");
-      import_node_fs11.default.rmSync(staged, { recursive: true, force: true });
+      import_node_fs12.default.rmSync(staged, { recursive: true, force: true });
       state.advisories = advisories;
       if (sameBundle) state.installedRevision = selected.revision;
       delete state.attempt;
@@ -9617,27 +9789,27 @@ function classifyFailure(error) {
 }
 
 // src/knowledge-loom/sync.ts
-var import_node_child_process10 = require("node:child_process");
-var import_node_crypto11 = require("node:crypto");
-var import_node_fs15 = __toESM(require("node:fs"), 1);
-var import_node_os5 = __toESM(require("node:os"), 1);
-var import_node_path13 = __toESM(require("node:path"), 1);
+var import_node_child_process11 = require("node:child_process");
+var import_node_crypto12 = require("node:crypto");
+var import_node_fs16 = __toESM(require("node:fs"), 1);
+var import_node_os6 = __toESM(require("node:os"), 1);
+var import_node_path14 = __toESM(require("node:path"), 1);
 
 // src/knowledge-loom/access.ts
-var import_node_child_process8 = require("node:child_process");
-var import_node_crypto10 = require("node:crypto");
-var import_node_fs12 = __toESM(require("node:fs"), 1);
-var import_node_os4 = __toESM(require("node:os"), 1);
-var import_node_path10 = __toESM(require("node:path"), 1);
+var import_node_child_process9 = require("node:child_process");
+var import_node_crypto11 = require("node:crypto");
+var import_node_fs13 = __toESM(require("node:fs"), 1);
+var import_node_os5 = __toESM(require("node:os"), 1);
+var import_node_path11 = __toESM(require("node:path"), 1);
 var DAY = 864e5;
 var RETRY = 3e5;
 function ancestor(root2, older, newer) {
-  const result = (0, import_node_child_process8.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
+  const result = (0, import_node_child_process9.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare Git history");
   return result.status === 0;
 }
 function git(root2, ...args) {
-  const result = (0, import_node_child_process8.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", timeout: 1e4 });
+  const result = (0, import_node_child_process9.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", timeout: 1e4 });
   if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
   return result.stdout.trim();
 }
@@ -9655,7 +9827,7 @@ function upstreamProblem(root2, remote, branch) {
   }
 }
 function operationInProgress(root2) {
-  return ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "index.lock"].some((name) => import_node_fs12.default.existsSync(import_node_path10.default.resolve(root2, git(root2, "rev-parse", "--git-path", name))));
+  return ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "index.lock"].some((name) => import_node_fs13.default.existsSync(import_node_path11.default.resolve(root2, git(root2, "rev-parse", "--git-path", name))));
 }
 async function accessVault(vault, { stateDir, now = Date.now, statusOnly = false, governance }) {
   validateAuthority(vault);
@@ -9689,18 +9861,18 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
   if (problem) return { ...base, status: "unavailable", reason: problem };
   const url = git(vault.root, "remote", "get-url", "--", remote);
   const localBranch = git(vault.root, "symbolic-ref", "--short", "HEAD");
-  const key = (0, import_node_crypto10.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
-  const directory = canonicalPath(stateDir ?? import_node_path10.default.join(import_node_os4.default.homedir(), ".local", "state", "knowledge-loom"));
+  const key = (0, import_node_crypto11.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
+  const directory = canonicalPath(stateDir ?? import_node_path11.default.join(import_node_os5.default.homedir(), ".local", "state", "knowledge-loom"));
   const common = canonicalPath(git(vault.root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (isWithin(vault.root, directory) || isWithin(common, directory)) throw new ContractError("operational state must stay outside the vault and its Git directory");
-  const file = import_node_path10.default.join(directory, `${key}.json`);
+  const file = import_node_path11.default.join(directory, `${key}.json`);
   const ref = `refs/knowledge-loom/observations/${key}`;
   let previous = null;
   try {
-    const stat = import_node_fs12.default.lstatSync(file, { throwIfNoEntry: false });
+    const stat = import_node_fs13.default.lstatSync(file, { throwIfNoEntry: false });
     if (stat && (!stat.isFile() || stat.size > 16384)) throw new Error("invalid observation file");
     if (stat) {
-      previous = JSON.parse(import_node_fs12.default.readFileSync(file, "utf8"));
+      previous = JSON.parse(import_node_fs13.default.readFileSync(file, "utf8"));
       if (!isUnknownRecord(previous) || previous.schema_version !== 1) throw new Error("invalid observation format");
       for (const field of ["checked_at", "attempted_at", "retry_at"]) {
         const value = previous[field];
@@ -9760,7 +9932,7 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
     else {
       if (governance) requireGovernance(latest, "access", governance);
       try {
-        git(vault.root, "-c", `core.hooksPath=${import_node_os4.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", revision);
+        git(vault.root, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", revision);
         status = "integrated";
       } catch {
         status = "behind";
@@ -9779,12 +9951,12 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
 }
 
 // src/knowledge-loom/audit.ts
-var import_node_fs14 = __toESM(require("node:fs"), 1);
-var import_node_path12 = __toESM(require("node:path"), 1);
+var import_node_fs15 = __toESM(require("node:fs"), 1);
+var import_node_path13 = __toESM(require("node:path"), 1);
 
 // src/knowledge-loom/content-checks.ts
-var import_node_child_process9 = require("node:child_process");
-var import_node_path11 = __toESM(require("node:path"), 1);
+var import_node_child_process10 = require("node:child_process");
+var import_node_path12 = __toESM(require("node:path"), 1);
 var VALIDATION_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var ALLOWED_SEVERITIES = /* @__PURE__ */ new Set(["error", "warning", "info"]);
 var STATUS_EXIT_CODES = { pass: 0, fail: 1, error: 2 };
@@ -9881,7 +10053,7 @@ function normalizedResult(adapterId, result, vaultRoot) {
   if (typeof result.root !== "string") {
     return invalid("content checker output requires `root`");
   }
-  if (!import_node_path11.default.isAbsolute(result.root) || result.root !== canonicalPath(vaultRoot)) {
+  if (!import_node_path12.default.isAbsolute(result.root) || result.root !== canonicalPath(vaultRoot)) {
     return invalid("content checker root does not match the selected vault", "root");
   }
   if (!validValidationDate(result.validationDate)) {
@@ -9916,7 +10088,7 @@ function normalizedResult(adapterId, result, vaultRoot) {
 function killProcessTree(child) {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    const killer = (0, import_node_child_process9.spawn)("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+    const killer = (0, import_node_child_process10.spawn)("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
       windowsHide: true
     });
@@ -9942,7 +10114,7 @@ function executeAdapter(executable, arguments_, { cwd, timeoutMs }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = (0, import_node_child_process9.spawn)(executable, arguments_, {
+      child = (0, import_node_child_process10.spawn)(executable, arguments_, {
         cwd,
         env: localGitEnvironment(),
         shell: false,
@@ -10070,7 +10242,7 @@ async function runDeclaredContentCheck(vault, {
 }
 
 // src/knowledge-loom/focus.ts
-var import_node_fs13 = __toESM(require("node:fs"), 1);
+var import_node_fs14 = __toESM(require("node:fs"), 1);
 var HEADING_RE = /^(#{2,3})\s+(.+?)\s*$/;
 function activeItems(text, sectionName) {
   let inSection = false;
@@ -10108,11 +10280,11 @@ function checkFocusView(root2, name, view) {
   const relative = view.path;
   const focusPath = resolveVaultPath(root2, relative);
   if (focusPath === null) return [finding("error", "focus.boundary", `focus view \`${name}\` resolves outside the vault`, relative)];
-  if (!import_node_fs13.default.statSync(focusPath, { throwIfNoEntry: false })?.isFile()) {
+  if (!import_node_fs14.default.statSync(focusPath, { throwIfNoEntry: false })?.isFile()) {
     return [finding("error", "focus.missing", `focus view \`${name}\` file is missing`, relative)];
   }
   const section = view.active_section ?? "Top of mind";
-  const items = activeItems(import_node_fs13.default.readFileSync(focusPath, "utf8"), section);
+  const items = activeItems(import_node_fs14.default.readFileSync(focusPath, "utf8"), section);
   const maxTop = view.max_top;
   const maxActive = view.max_active;
   const findings = [];
@@ -10203,7 +10375,7 @@ function auditDeclaredFiles(root2, values, {
     if (typeof relative !== "string" || !isVaultRelativePath(relative)) continue;
     const resolved = resolveVaultPath(root2, relative);
     if (resolved === null) findings.push(finding("error", boundaryCode, boundaryMessage, relative));
-    else if (!import_node_fs14.default.statSync(resolved, { throwIfNoEntry: false })?.isFile()) findings.push(finding("error", missingCode, missingMessage, relative));
+    else if (!import_node_fs15.default.statSync(resolved, { throwIfNoEntry: false })?.isFile()) findings.push(finding("error", missingCode, missingMessage, relative));
   }
   return findings;
 }
@@ -10217,25 +10389,25 @@ function patternPrefix(patternValue) {
 }
 function walk(root2) {
   const result = [];
-  if (!import_node_fs14.default.existsSync(root2)) return result;
+  if (!import_node_fs15.default.existsSync(root2)) return result;
   const visit = (current) => {
-    for (const entry2 of import_node_fs14.default.readdirSync(current, { withFileTypes: true })) {
-      const candidate = import_node_path12.default.join(current, entry2.name);
+    for (const entry2 of import_node_fs15.default.readdirSync(current, { withFileTypes: true })) {
+      const candidate = import_node_path13.default.join(current, entry2.name);
       result.push(candidate);
       if (entry2.isDirectory() && !entry2.isSymbolicLink()) visit(candidate);
     }
   };
-  if (import_node_fs14.default.lstatSync(root2).isDirectory() && !import_node_fs14.default.lstatSync(root2).isSymbolicLink()) visit(root2);
+  if (import_node_fs15.default.lstatSync(root2).isDirectory() && !import_node_fs15.default.lstatSync(root2).isSymbolicLink()) visit(root2);
   else result.push(root2);
   return result;
 }
 function globPaths(root2, patternValue) {
   if (!/[*?[]/.test(patternValue)) {
-    const candidate = import_node_path12.default.join(root2, ...patternValue.split("/"));
-    return import_node_fs14.default.existsSync(candidate) ? [candidate] : [];
+    const candidate = import_node_path13.default.join(root2, ...patternValue.split("/"));
+    return import_node_fs15.default.existsSync(candidate) ? [candidate] : [];
   }
   const prefix = patternPrefix(patternValue);
-  const searchRoot = import_node_path12.default.join(root2, ...prefix);
+  const searchRoot = import_node_path13.default.join(root2, ...prefix);
   return walk(searchRoot).filter((candidate) => matchesPath(patternValue, toPosixRelative(root2, candidate)));
 }
 function auditIndexLayout(root2, env) {
@@ -10243,11 +10415,11 @@ function auditIndexLayout(root2, env) {
   const [directory, indexPath, extra] = paths?.replace(/\r?\n$/, "").split(/\r?\n/) ?? [];
   if (!directory || !indexPath || extra !== void 0) return "unavailable";
   try {
-    const shared = import_node_fs14.default.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
+    const shared = import_node_fs15.default.readdirSync(directory).filter((name) => /^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name));
     if (!shared.length) return "ordinary";
-    const file = import_node_path12.default.resolve(root2, indexPath);
-    if (!import_node_fs14.default.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
-    const index = import_node_fs14.default.readFileSync(file);
+    const file = import_node_path13.default.resolve(root2, indexPath);
+    if (!import_node_fs15.default.lstatSync(file, { throwIfNoEntry: false })) return "ordinary";
+    const index = import_node_fs15.default.readFileSync(file);
     return shared.some((name) => index.includes(Buffer.from(name.slice("sharedindex.".length), "hex"))) ? "split" : "ordinary";
   } catch {
     return "unavailable";
@@ -10267,7 +10439,7 @@ function inspectTrackedFiles(root2, env = localGitEnvironment()) {
     if (!entry2.startsWith("160000 ")) continue;
     const child = resolveVaultPath(root2, relative);
     if (!child || child === canonicalPath(root2)) return finding("error", "git.submodule-boundary", "Git checks incomplete: invalid submodule path");
-    if (!import_node_fs14.default.existsSync(import_node_path12.default.join(child, ".git"))) continue;
+    if (!import_node_fs15.default.existsSync(import_node_path13.default.join(child, ".git"))) continue;
     const childEnv = submoduleGitEnvironment(root2, env);
     const top = childEnv && gitOutput(child, ["rev-parse", "--show-toplevel"], childEnv)?.trimEnd();
     if (!childEnv || !top || canonicalPath(top) !== child) {
@@ -10323,7 +10495,7 @@ async function auditVault(vault, { registryPath: registryPath2 } = {}) {
           findings.push(finding("error", "path.metadata-boundary", `profile \`${profileName}\` matched a file outside the vault`, relative));
           continue;
         }
-        if (!import_node_fs14.default.statSync(candidate, { throwIfNoEntry: false })?.isFile() || import_node_path12.default.extname(candidate).toLocaleLowerCase() !== ".md") continue;
+        if (!import_node_fs15.default.statSync(candidate, { throwIfNoEntry: false })?.isFile() || import_node_path13.default.extname(candidate).toLocaleLowerCase() !== ".md") continue;
         const key = `${profileName}\0${relative}`;
         if (checked.has(key)) continue;
         checked.add(key);
@@ -10355,7 +10527,7 @@ async function auditVault(vault, { registryPath: registryPath2 } = {}) {
   const isGit = Boolean(gitRoot) && canonicalPath(gitRoot) === canonicalPath(root2);
   if (history.type === "git" && !isGit) findings.push(finding("error", "git.missing", "contract requires Git but root is not a Git repository"));
   if (history.type === "none" && isGit) findings.push(finding("warning", "git.unconfigured", "root is a Git repository but contract declares no history"));
-  if (!isGit && import_node_fs14.default.lstatSync(import_node_path12.default.join(root2, ".git"), { throwIfNoEntry: false })) {
+  if (!isGit && import_node_fs15.default.lstatSync(import_node_path13.default.join(root2, ".git"), { throwIfNoEntry: false })) {
     findings.push(finding("error", "git.discovery-failed", "Git checks incomplete: cannot resolve the repository root"));
   } else if (isGit || gitRoot && contract.content_checks) {
     const tracked = inspectTrackedFiles(root2);
@@ -10385,7 +10557,7 @@ async function auditVault(vault, { registryPath: registryPath2 } = {}) {
 
 // src/knowledge-loom/sync.ts
 function git2(root2, ...args) {
-  const result = (0, import_node_child_process10.spawnSync)("git", ["--no-optional-locks", "-C", root2, ...args], { encoding: "utf8", timeout: 1e4, maxBuffer: 1024 * 1024 });
+  const result = (0, import_node_child_process11.spawnSync)("git", ["--no-optional-locks", "-C", root2, ...args], { encoding: "utf8", timeout: 1e4, maxBuffer: 1024 * 1024 });
   if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
   return result.stdout.trim();
 }
@@ -10399,16 +10571,16 @@ async function synchronizeVault(vault, options) {
   const localBranch = git2(vault.root, "symbolic-ref", "--short", "HEAD");
   const url = git2(vault.root, "remote", "get-url", "--", remote);
   if (git2(vault.root, "remote", "get-url", "--push", "--all", "--", remote) !== url) return { status: "pending", reason: "push destination differs from the authorized inbound destination" };
-  const key = (0, import_node_crypto11.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
-  const directory = canonicalPath(options.stateDir ?? import_node_path13.default.join(import_node_os5.default.homedir(), ".local", "state", "knowledge-loom"));
+  const key = (0, import_node_crypto12.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
+  const directory = canonicalPath(options.stateDir ?? import_node_path14.default.join(import_node_os6.default.homedir(), ".local", "state", "knowledge-loom"));
   const common = canonicalPath(git2(vault.root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (isWithin(vault.root, directory) || isWithin(common, directory)) throw new Error("operational state must stay outside the vault and its Git directory");
-  const file = import_node_path13.default.join(directory, `sync-${key}.json`);
+  const file = import_node_path14.default.join(directory, `sync-${key}.json`);
   const read = () => {
-    const stat = import_node_fs15.default.lstatSync(file, { throwIfNoEntry: false });
+    const stat = import_node_fs16.default.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return {};
     if (!stat.isFile() || stat.size > 262144) throw new Error("invalid pending state; preserve and inspect it");
-    const value = JSON.parse(import_node_fs15.default.readFileSync(file, "utf8"));
+    const value = JSON.parse(import_node_fs16.default.readFileSync(file, "utf8"));
     if (!isUnknownRecord(value) || value.schema_version !== 1) throw new Error("invalid pending state; preserve and inspect it");
     return value;
   };
@@ -10454,9 +10626,9 @@ async function synchronizeVault(vault, options) {
     if (options.governance.resolution) {
       const evidence = isUnknownRecord(state.evidence) ? state.evidence : {};
       if (state.status !== "needs-reconciliation" || evidence.ours !== head || typeof state.workspace !== "string" || !unchanged()) return save2({ status: "pending", reason: "reconciliation is stale; rerun sync for current evidence" });
-      const stat = import_node_fs15.default.lstatSync(options.governance.resolution);
+      const stat = import_node_fs16.default.lstatSync(options.governance.resolution);
       if (!stat.isFile() || stat.size > 262144) throw new Error("resolution must be a bounded JSON file");
-      const decision = JSON.parse(import_node_fs15.default.readFileSync(options.governance.resolution, "utf8"));
+      const decision = JSON.parse(import_node_fs16.default.readFileSync(options.governance.resolution, "utf8"));
       if (!isUnknownRecord(decision) || decision.ours !== evidence.ours || decision.theirs !== evidence.theirs || typeof decision.rationale !== "string" || !decision.rationale.trim()) throw new Error("resolution requires exact ours/theirs revisions and evidence-based rationale");
       if (typeof decision.question === "string" && decision.question.trim()) return save2({ status: "needs-reconciliation", question: decision.question, reason: decision.rationale });
       if (evidence.truncated === true) {
@@ -10472,10 +10644,10 @@ async function synchronizeVault(vault, options) {
         if (!isUnknownRecord(item) || typeof item.path !== "string" || item.content !== null && typeof item.content !== "string" || item.path.split("/").some((part) => part.toLowerCase() === ".git")) throw new Error("invalid resolution file");
         const target = resolveVaultPath(workspace, item.path);
         if (!target) throw new Error("resolution path crosses workspace boundary");
-        if (item.content === null) import_node_fs15.default.rmSync(target, { force: true });
+        if (item.content === null) import_node_fs16.default.rmSync(target, { force: true });
         else {
-          import_node_fs15.default.mkdirSync(import_node_path13.default.dirname(target), { recursive: true });
-          import_node_fs15.default.writeFileSync(target, item.content);
+          import_node_fs16.default.mkdirSync(import_node_path14.default.dirname(target), { recursive: true });
+          import_node_fs16.default.writeFileSync(target, item.content);
         }
       }
       const conflicts = git2(workspace, "diff", "--name-only", "--diff-filter=U", "-z").split("\0").filter(Boolean);
@@ -10483,7 +10655,7 @@ async function synchronizeVault(vault, options) {
       if (conflicts.some((file2) => !resolvedPaths.includes(file2))) return save2({ status: "needs-reconciliation", reason: "unresolved textual conflicts require explicit file resolutions" });
       for (const file2 of conflicts) {
         const target = resolveVaultPath(workspace, file2);
-        if (target && import_node_fs15.default.existsSync(target) && /^(?:<{7}|={7}|>{7})(?: |$)/m.test(import_node_fs15.default.readFileSync(target, "utf8"))) return save2({ status: "needs-reconciliation", reason: "unresolved conflict markers remain" });
+        if (target && import_node_fs16.default.existsSync(target) && /^(?:<{7}|={7}|>{7})(?: |$)/m.test(import_node_fs16.default.readFileSync(target, "utf8"))) return save2({ status: "needs-reconciliation", reason: "unresolved conflict markers remain" });
       }
       await mutate(workspace, "add", "--all");
       const candidateVault = loadVault(workspace);
@@ -10494,7 +10666,7 @@ async function synchronizeVault(vault, options) {
       const findings2 = await auditVault(candidateVault, { registryPath: options.governance.registry });
       if (findings2.some((item) => item.severity === "error")) return save2({ status: "needs-reconciliation", validated: false, reason: "candidate audit failed", findings: findings2 });
       if (await mutate(workspace, "write-tree") !== candidateTree || git2(workspace, "diff", "--name-only") || git2(workspace, "status", "--porcelain", "--untracked-files=all") !== candidateStatus || !unchanged()) return save2({ status: "pending", reason: "checkout or candidate changed during audit" });
-      await mutate(workspace, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "commit", "-m", "Reconcile source-backed knowledge contributions");
+      await mutate(workspace, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "commit", "-m", "Reconcile source-backed knowledge contributions");
       const candidate = git2(workspace, "rev-parse", "HEAD");
       save2({ status: "pending", candidate, validated: true, validated_revision: candidate, reason: "audited candidate awaiting application" });
       if ((await run(vault.root, ["fetch", "--no-tags", "--no-write-fetch-head", "--", workspace, candidate])).code !== 0 || !unchanged()) return save2({ reason: "checkout changed before application; candidate retained" });
@@ -10504,14 +10676,14 @@ async function synchronizeVault(vault, options) {
       const latestRemote = git2(vault.root, "rev-parse", remoteRef);
       if (latestRemote !== evidence.theirs) return save2({ recovery_required: !ancestor2(vault.root, String(evidence.theirs), latestRemote), reason: "remote changed since evidence review; obtain fresh evidence before application" });
       if (!unchanged()) return save2({ reason: "checkout changed before application; candidate retained" });
-      await mutate(vault.root, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", candidate);
+      await mutate(vault.root, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", candidate);
       head = candidate;
     }
     save2({ status: "pending", head, saved: true, validated: state.validated === true && state.validated_revision === head, attempted_at: (options.now ?? Date.now)(), synchronized: false, backed_up: "not-run", committed: true });
     if (JSON.stringify(loadVault(vault.root).contract) !== JSON.stringify(vault.contract)) return save2({ reason: "authority changed; reread the contract" });
     if (upstreamProblem(vault.root, remote, branch) && localBranch === branch) {
       const settings = [[`branch.${localBranch}.remote`, remote], [`branch.${localBranch}.merge`, `refs/heads/${branch}`]];
-      const current = settings.map(([key2]) => (0, import_node_child_process10.spawnSync)("git", ["-C", vault.root, "config", "--get", key2], { encoding: "utf8" }));
+      const current = settings.map(([key2]) => (0, import_node_child_process11.spawnSync)("git", ["-C", vault.root, "config", "--get", key2], { encoding: "utf8" }));
       if (current.every((value, i2) => value.status === 1 || value.status === 0 && value.stdout.trim() === settings[i2][1])) {
         for (let i2 = 0; i2 < settings.length; i2++) if (current[i2].status === 1) await mutate(vault.root, "config", "--local", settings[i2][0], settings[i2][1]);
         save2({ repair: "restored-authorized-upstream" });
@@ -10540,26 +10712,26 @@ async function synchronizeVault(vault, options) {
       if (fetched.code !== 0) return save2({ failure: classifyFailure(fetched.error), reason: "reconciliation fetch failed; local work remains usable" });
       const theirs = git2(vault.root, "rev-parse", ref);
       let previous = typeof state.remote_revision === "string" ? state.remote_revision : void 0;
-      const observation = import_node_path13.default.join(directory, `${key}.json`);
-      if (!previous && import_node_fs15.default.existsSync(observation)) {
-        const record3 = JSON.parse(import_node_fs15.default.readFileSync(observation, "utf8"));
+      const observation = import_node_path14.default.join(directory, `${key}.json`);
+      if (!previous && import_node_fs16.default.existsSync(observation)) {
+        const record3 = JSON.parse(import_node_fs16.default.readFileSync(observation, "utf8"));
         if (isUnknownRecord(record3) && typeof record3.remote_revision === "string") previous = record3.remote_revision;
       }
       if (state.recovery_required === true || previous && !ancestor2(vault.root, previous, theirs)) return save2({ status: "pending", recovery_required: true, reason: "remote history was rewritten; explicit recovery required" });
-      const commonBase = (0, import_node_child_process10.spawnSync)("git", ["-C", vault.root, "merge-base", "--all", head, theirs], { encoding: "utf8", timeout: 1e4 });
+      const commonBase = (0, import_node_child_process11.spawnSync)("git", ["-C", vault.root, "merge-base", "--all", head, theirs], { encoding: "utf8", timeout: 1e4 });
       const base = commonBase.stdout.trim();
       if (commonBase.status !== 0 || !/^[a-f0-9]{40,64}$/.test(base)) return save2({ status: "pending", recovery_required: true, reason: "no unique common ancestor; explicit recovery required" });
       const evidence = evidencePacket(vault.root, base, head, theirs);
       save2({ remote_revision: theirs, evidence });
       if (!unchanged()) return save2({ status: "pending", reason: "checkout changed while fetching; rerun sync" });
-      const workspace = import_node_fs15.default.mkdtempSync(import_node_path13.default.join(directory, "reconcile-"));
+      const workspace = import_node_fs16.default.mkdtempSync(import_node_path14.default.join(directory, "reconcile-"));
       save2({ workspace, status: "pending", reason: "preparing isolated candidate" });
       if ((await run(directory, ["clone", "--no-hardlinks", "--no-checkout", "--", vault.root, workspace])).code !== 0) return save2({ reason: "could not prepare isolated candidate" });
-      await mutate(workspace, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "checkout", "--detach", head);
+      await mutate(workspace, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "checkout", "--detach", head);
       for (const field of ["user.name", "user.email"]) await mutate(workspace, "config", field, git2(vault.root, "config", "--get", field));
       if ((await run(workspace, ["fetch", "--no-tags", "--", vault.root, ref])).code !== 0) return save2({ reason: "could not copy observed revision" });
-      const merged = await run(workspace, ["-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--no-commit", "--no-ff", theirs]);
-      if (merged.code !== 0 && !import_node_fs15.default.existsSync(import_node_path13.default.join(workspace, ".git", "MERGE_HEAD"))) return save2({ reason: "candidate merge failed; isolated work retained" });
+      const merged = await run(workspace, ["-c", `core.hooksPath=${import_node_os6.default.devNull}`, "merge", "--no-commit", "--no-ff", theirs]);
+      if (merged.code !== 0 && !import_node_fs16.default.existsSync(import_node_path14.default.join(workspace, ".git", "MERGE_HEAD"))) return save2({ reason: "candidate merge failed; isolated work retained" });
       return save2({ status: "needs-reconciliation", reason: "review all three-way evidence for factual consistency, including textually clean merges", question: null });
     }
     return save2({ failure, reason: "push failed; local reads, authorized edits and commits remain available" });
@@ -10567,7 +10739,7 @@ async function synchronizeVault(vault, options) {
   return locked.acquired ? locked.value : { status: "busy", reason: "another task owns the mutation lock; local work is preserved" };
 }
 function ancestor2(root2, older, newer) {
-  const result = (0, import_node_child_process10.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
+  const result = (0, import_node_child_process11.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare history");
   return result.status === 0;
 }
@@ -10579,7 +10751,7 @@ function evidencePacket(root2, base, ours, theirs) {
   let truncated = changed.length > 16;
   const files = changed.slice(0, 16).map((file) => {
     const read = (revision) => {
-      const result = (0, import_node_child_process10.spawnSync)("git", ["-C", root2, "show", `${revision}:${file}`], { encoding: "utf8", timeout: 1e4, maxBuffer: 8192 });
+      const result = (0, import_node_child_process11.spawnSync)("git", ["-C", root2, "show", `${revision}:${file}`], { encoding: "utf8", timeout: 1e4, maxBuffer: 8192 });
       if (result.error || result.stdout.length > 2048) truncated = true;
       return result.status === 0 || result.error ? result.stdout.slice(0, 2048) : null;
     };
@@ -10594,17 +10766,17 @@ var END = "<!-- /knowledge-loom routing -->";
 var quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 function assertHomeDirectories(home) {
   for (const relative of [".agents/skills", ".codex/skills", ".claude/skills", ".local/share/knowledge-loom", ".local/state/knowledge-loom"]) {
-    let candidate = import_node_path14.default.join(home, relative);
-    while (!import_node_fs16.default.existsSync(candidate)) candidate = import_node_path14.default.dirname(candidate);
-    const canonical2 = import_node_fs16.default.realpathSync(candidate);
-    if (canonical2 !== home && !canonical2.startsWith(home + import_node_path14.default.sep)) throw new Error(`directory escapes selected home: ${candidate}`);
+    let candidate = import_node_path15.default.join(home, relative);
+    while (!import_node_fs17.default.existsSync(candidate)) candidate = import_node_path15.default.dirname(candidate);
+    const canonical2 = import_node_fs17.default.realpathSync(candidate);
+    if (canonical2 !== home && !canonical2.startsWith(home + import_node_path15.default.sep)) throw new Error(`directory escapes selected home: ${candidate}`);
   }
 }
 function root(home) {
-  return import_node_path14.default.join(home, ".local/share/knowledge-loom");
+  return import_node_path15.default.join(home, ".local/share/knowledge-loom");
 }
 function entry(home) {
-  return import_node_path14.default.join(root(home), "maintenance.cjs");
+  return import_node_path15.default.join(root(home), "maintenance.cjs");
 }
 function registryPath(options) {
   return options.registry ?? defaultRegistryPath(options.home);
@@ -10675,7 +10847,7 @@ function applicabilityNotice(cwd, registryPath2) {
   }
 }
 function readText(file) {
-  return import_node_fs16.default.existsSync(file) ? import_node_fs16.default.readFileSync(file, "utf8") : "";
+  return import_node_fs17.default.existsSync(file) ? import_node_fs17.default.readFileSync(file, "utf8") : "";
 }
 function record2(file) {
   const value = JSON.parse(readText(file) || "{}");
@@ -10683,8 +10855,8 @@ function record2(file) {
   return value;
 }
 function clients(home, selected) {
-  const file = import_node_path14.default.join(root(home), "runtimes.json");
-  if (!import_node_fs16.default.existsSync(file)) return selected ? [selected] : ["codex", "claude"];
+  const file = import_node_path15.default.join(root(home), "runtimes.json");
+  if (!import_node_fs17.default.existsSync(file)) return selected ? [selected] : ["codex", "claude"];
   const stored = record2(file).clients;
   if (!Array.isArray(stored) || !stored.length || stored.some((key) => key !== "codex" && key !== "claude") || selected && !stored.includes(selected)) throw new Error("runtime ownership changed; migration required");
   return stored;
@@ -10732,27 +10904,27 @@ function checkPeerPreference(file, info) {
   const reject = (category) => {
     throw new Error(`unverified project override (${category}); review ${file}`);
   };
-  const parent = import_node_fs16.default.lstatSync(import_node_path14.default.dirname(file));
+  const parent = import_node_fs17.default.lstatSync(import_node_path15.default.dirname(file));
   if (!parent.isDirectory() || !info.isFile() || info.nlink !== 1 || info.size > 16384 || [parent, info].some((stat) => stat.uid !== process.getuid?.() || stat.mode & 18)) reject("unsafe file");
-  const fd2 = import_node_fs16.default.openSync(file, import_node_fs16.default.constants.O_RDONLY | import_node_fs16.default.constants.O_NOFOLLOW | import_node_fs16.default.constants.O_NONBLOCK);
+  const fd2 = import_node_fs17.default.openSync(file, import_node_fs17.default.constants.O_RDONLY | import_node_fs17.default.constants.O_NOFOLLOW | import_node_fs17.default.constants.O_NONBLOCK);
   try {
-    const opened = import_node_fs16.default.fstatSync(fd2);
-    if (opened.dev !== info.dev || opened.ino !== info.ino || opened.ctimeMs !== info.ctimeMs || import_node_fs16.default.realpathSync(file) !== file) reject("file changed");
+    const opened = import_node_fs17.default.fstatSync(fd2);
+    if (opened.dev !== info.dev || opened.ino !== info.ino || opened.ctimeMs !== info.ctimeMs || import_node_fs17.default.realpathSync(file) !== file) reject("file changed");
     const bytes = Buffer.alloc(info.size + 1);
-    if (import_node_fs16.default.readSync(fd2, bytes, 0, bytes.length, 0) !== info.size || import_node_fs16.default.fstatSync(fd2).ctimeMs !== info.ctimeMs) reject("file changed");
+    if (import_node_fs17.default.readSync(fd2, bytes, 0, bytes.length, 0) !== info.size || import_node_fs17.default.fstatSync(fd2).ctimeMs !== info.ctimeMs) reject("file changed");
     const text = bytes.toString("utf8", 0, info.size);
     if (!passiveClaudeSettings(text)) reject("other or invalid settings");
   } finally {
-    import_node_fs16.default.closeSync(fd2);
+    import_node_fs17.default.closeSync(fd2);
   }
 }
 function checkProject(home, cwd, codex = false) {
   let peerPreference = false;
-  let directory = import_node_fs16.default.realpathSync(cwd);
-  while (directory !== home && directory !== import_node_path14.default.dirname(directory)) {
+  let directory = import_node_fs17.default.realpathSync(cwd);
+  while (directory !== home && directory !== import_node_path15.default.dirname(directory)) {
     for (const relative of [".codex/hooks.json", ".codex/config.toml", ".claude/settings.json", ".claude/settings.local.json"]) {
-      const file = import_node_path14.default.join(directory, relative);
-      const info = import_node_fs16.default.lstatSync(file, { throwIfNoEntry: false });
+      const file = import_node_path15.default.join(directory, relative);
+      const info = import_node_fs17.default.lstatSync(file, { throwIfNoEntry: false });
       if (!info) continue;
       if (codex && relative === ".claude/settings.local.json") {
         checkPeerPreference(file, info);
@@ -10760,24 +10932,24 @@ function checkProject(home, cwd, codex = false) {
       } else throw new Error("unverified project override; review " + file);
     }
     for (const folder of [".agents", ".codex", ".claude"]) for (const skill of SKILLS) {
-      if (import_node_fs16.default.lstatSync(import_node_path14.default.join(directory, folder, "skills", skill), { throwIfNoEntry: false })) throw new Error("project skill override; review " + directory);
+      if (import_node_fs17.default.lstatSync(import_node_path15.default.join(directory, folder, "skills", skill), { throwIfNoEntry: false })) throw new Error("project skill override; review " + directory);
     }
-    if (import_node_fs16.default.existsSync(import_node_path14.default.join(directory, ".git"))) break;
-    directory = import_node_path14.default.dirname(directory);
+    if (import_node_fs17.default.existsSync(import_node_path15.default.join(directory, ".git"))) break;
+    directory = import_node_path15.default.dirname(directory);
   }
   return peerPreference;
 }
 function pluginOwners(home, selected) {
-  const value = selected.includes("claude") ? record2(import_node_path14.default.join(home, ".claude/settings.json")).enabledPlugins : void 0;
+  const value = selected.includes("claude") ? record2(import_node_path15.default.join(home, ".claude/settings.json")).enabledPlugins : void 0;
   if (value !== void 0 && !isUnknownRecord(value)) throw new Error("unknown Claude plugin ownership");
   const claude = Object.entries(value ?? {}).filter(([key, enabled]) => key.split("@")[0] === "knowledge-loom" && enabled !== false).map(([key]) => key);
-  const codex = selected.includes("codex") ? readText(import_node_path14.default.join(home, ".codex/config.toml")).split(/(?=^\s*\[)/m).filter((section) => /^\s*\[plugins\.["']knowledge-loom(?:@|["'])/.test(section) && !/^\s*enabled\s*=\s*false\s*(?:#.*)?$/m.test(section)).map(() => "enabled or unknown Knowledge Loom plugin owner in config.toml") : [];
+  const codex = selected.includes("codex") ? readText(import_node_path15.default.join(home, ".codex/config.toml")).split(/(?=^\s*\[)/m).filter((section) => /^\s*\[plugins\.["']knowledge-loom(?:@|["'])/.test(section) && !/^\s*enabled\s*=\s*false\s*(?:#.*)?$/m.test(section)).map(() => "enabled or unknown Knowledge Loom plugin owner in config.toml") : [];
   return { claude, codex };
 }
 function checkRouting(home) {
   const options = { home, apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
   assertHomeDirectories(home);
-  const receipt = record2(import_node_path14.default.join(root(home), "runtimes.json"));
+  const receipt = record2(import_node_path15.default.join(root(home), "runtimes.json"));
   const plugins = pluginOwners(home, clients(home));
   if (plugins.claude.length || plugins.codex.length) throw new Error("plugin ownership changed; review setup");
   const permissions = receipt.permissions;
@@ -10786,20 +10958,20 @@ function checkRouting(home) {
   if (!isUnknownRecord(permissions)) throw new Error("missing managed permissions");
   for (const change of changes) {
     if (permissions[change.path] !== permission(change.path)) throw new Error(`permissions changed: ${change.path}`);
-    if (change.before !== change.after || !import_node_fs16.default.lstatSync(change.path).isFile()) throw new Error(`routing changed; migration required for ${change.path}`);
+    if (change.before !== change.after || !import_node_fs17.default.lstatSync(change.path).isFile()) throw new Error(`routing changed; migration required for ${change.path}`);
   }
   for (const runtime of clients(home)) for (const name of SKILLS) {
-    const target = import_node_path14.default.join(home, "." + runtime, "skills", name);
-    if (runtime === "codex" && !import_node_fs16.default.lstatSync(target, { throwIfNoEntry: false })) continue;
-    if (import_node_fs16.default.realpathSync(target) !== import_node_fs16.default.realpathSync(import_node_path14.default.join(home, ".agents/skills", name))) throw new Error(`skill owner changed: ${target}`);
+    const target = import_node_path15.default.join(home, "." + runtime, "skills", name);
+    if (runtime === "codex" && !import_node_fs17.default.lstatSync(target, { throwIfNoEntry: false })) continue;
+    if (import_node_fs17.default.realpathSync(target) !== import_node_fs17.default.realpathSync(import_node_path15.default.join(home, ".agents/skills", name))) throw new Error(`skill owner changed: ${target}`);
   }
 }
 function configuration(options) {
-  const receipt = import_node_path14.default.join(root(options.home), "runtimes.json");
+  const receipt = import_node_path15.default.join(root(options.home), "runtimes.json");
   const nodes = [quote(process.execPath)];
-  if (import_node_fs16.default.existsSync(receipt) && digest(receipt) === record2(import_node_path14.default.join(root(options.home), "state.json")).bindingsHash) {
+  if (import_node_fs17.default.existsSync(receipt) && digest(receipt) === record2(import_node_path15.default.join(root(options.home), "state.json")).bindingsHash) {
     const previous = record2(receipt).node;
-    if (typeof previous === "string" && import_node_path14.default.isAbsolute(previous)) nodes.push(quote(previous));
+    if (typeof previous === "string" && import_node_path15.default.isAbsolute(previous)) nodes.push(quote(previous));
   }
   const normalize = (text, replacement = quote(process.execPath)) => text.split("\n").map((line) => {
     const node = nodes.find((prefix) => line.startsWith(prefix + " " + quote(entry(options.home)) + " "));
@@ -10807,7 +10979,7 @@ function configuration(options) {
     return node ? replacement + line.slice(node.length) : line;
   }).join("\n");
   return clients(options.home, options.selected).flatMap((runtime) => {
-    const instructionPath = import_node_path14.default.join(options.home, `.${runtime}`, runtime === "codex" ? "AGENTS.md" : "CLAUDE.md");
+    const instructionPath = import_node_path15.default.join(options.home, `.${runtime}`, runtime === "codex" ? "AGENTS.md" : "CLAUDE.md");
     const before = readText(instructionPath);
     const start = before.indexOf(START), end = before.indexOf(END);
     if (start !== before.lastIndexOf(START) || end !== before.lastIndexOf(END)) throw new Error("duplicate routing markers");
@@ -10817,12 +10989,12 @@ function configuration(options) {
       const previous = before.slice(start, end + END.length);
       const legacy = normalize(previous, "NODE").replaceAll(quote(entry(options.home)), "ENTRY").replaceAll(quote(options.home), "HOME");
       const expected = runtime === "claude" ? "866439e769df4f2fe41ff05518c97eb721aaa754e403cb8de52082423e924265" : "1e9d42e2af61d4251e8c18966758633f9ac3f5cbfe1badb67aed6fcfb8b84c9c";
-      if (normalize(previous) !== block && (0, import_node_crypto12.createHash)("sha256").update(legacy).digest("hex") !== expected) {
+      if (normalize(previous) !== block && (0, import_node_crypto13.createHash)("sha256").update(legacy).digest("hex") !== expected) {
         throw new Error("custom managed block; preserve and reconcile " + instructionPath);
       }
     }
     const after = start < 0 ? before + (before.endsWith("\n") || !before ? "" : "\n") + block + "\n" : before.slice(0, start) + block + before.slice(end + END.length);
-    const configPath = import_node_path14.default.join(options.home, `.${runtime}`, runtime === "codex" ? "hooks.json" : "settings.json");
+    const configPath = import_node_path15.default.join(options.home, `.${runtime}`, runtime === "codex" ? "hooks.json" : "settings.json");
     const originalConfig = readText(configPath);
     const config = record2(configPath);
     if (originalConfig !== readText(configPath)) throw new Error("configuration changed during preview");
@@ -10868,63 +11040,65 @@ async function setup(options, check2, trackWriter) {
   const changes = configuration(options);
   const snapshot = bindingSnapshot(options.home, changes);
   if (preview.hookReview.hash !== snapshot.hash || options.review !== void 0 && options.review !== snapshot.hash) throw new Error("hook review expired; repeat preview");
-  const previous = import_node_path14.default.join(root(options.home), "runtimes.json");
-  const registration = import_node_fs16.default.existsSync(previous) ? record2(previous) : {};
+  const previous = import_node_path15.default.join(root(options.home), "runtimes.json");
+  const registration = import_node_fs17.default.existsSync(previous) ? record2(previous) : {};
   if (registration.codexTrust !== void 0 && options.review !== preview.hookReview.hash) throw new Error("legacy trust requires --review with preview hookReview.hash");
-  if (import_node_fs16.default.existsSync(previous) && !import_node_fs16.default.existsSync(import_node_path14.default.join(root(options.home), "configuring"))) {
+  if (import_node_fs17.default.existsSync(previous) && !import_node_fs17.default.existsSync(import_node_path15.default.join(root(options.home), "configuring"))) {
     const receipt = registration;
-    if (digest(previous) !== record2(import_node_path14.default.join(root(options.home), "state.json")).bindingsHash) throw new Error("runtime ownership changed");
+    if (digest(previous) !== record2(import_node_path15.default.join(root(options.home), "state.json")).bindingsHash) throw new Error("runtime ownership changed");
     if (receipt.hookBindings && snapshot.hash !== receipt.hookBindings && options.review !== snapshot.hash) throw new Error("hook decisions changed; confirm --review with preview hookReview.hash");
     if (snapshot.hash !== receipt.hookBindings && !options.migrate) throw new Error("hook decisions changed; preview --migrate");
     const permissions = receipt.permissions;
     if (!isUnknownRecord(permissions)) throw new Error("runtime registration missing permissions");
     for (const change of changes) {
-      if (import_node_fs16.default.existsSync(change.path) && permissions[change.path] !== permission(change.path)) throw new Error("permissions changed; preserve " + change.path);
+      if (import_node_fs17.default.existsSync(change.path) && permissions[change.path] !== permission(change.path)) throw new Error("permissions changed; preserve " + change.path);
       if (!options.migrate && change.before !== change.after) throw new Error("registration changed; review setup --migrate before applying");
     }
   }
-  const current = import_node_path14.default.join(root(options.home), "current");
-  const source = import_node_fs16.default.existsSync(current) ? import_node_fs16.default.realpathSync(current) : options.source;
+  const current = import_node_path15.default.join(root(options.home), "current");
+  const source = import_node_fs17.default.existsSync(current) ? import_node_fs17.default.realpathSync(current) : options.source;
   for (const installation of preview.installations) {
     if (installation.canonical.includes("/plugins/")) throw new Error(`plugin-linked skill requires owner migration: ${installation.path}`);
-    if (fingerprint(installation.path) !== fingerprint(import_node_path14.default.join(source, "skills", import_node_path14.default.basename(installation.path)))) throw new Error(`local modification collision: ${installation.path}`);
+    if (fingerprint(installation.path) !== fingerprint(import_node_path15.default.join(source, "skills", import_node_path15.default.basename(installation.path)))) throw new Error(`local modification collision: ${installation.path}`);
   }
-  const shared = import_node_path14.default.join(options.home, ".agents/skills");
-  for (const change of changes) if (import_node_fs16.default.lstatSync(change.path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`configuration symlink requires explicit owner migration: ${change.path}`);
-  import_node_fs16.default.mkdirSync(shared, { recursive: true });
+  const shared = import_node_path15.default.join(options.home, ".agents/skills");
+  for (const change of changes) if (import_node_fs17.default.lstatSync(change.path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`configuration symlink requires explicit owner migration: ${change.path}`);
+  import_node_fs17.default.mkdirSync(shared, { recursive: true });
   for (const name of SKILLS) {
-    const target = import_node_path14.default.join(shared, name);
-    if (!import_node_fs16.default.lstatSync(target, { throwIfNoEntry: false })) import_node_fs16.default.cpSync(import_node_path14.default.join(source, "skills", name), target, { recursive: true });
+    const target = import_node_path15.default.join(shared, name);
+    if (!import_node_fs17.default.lstatSync(target, { throwIfNoEntry: false })) import_node_fs17.default.cpSync(import_node_path15.default.join(source, "skills", name), target, { recursive: true });
   }
   const selected = clients(options.home, options.selected);
-  const begin = () => beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic, !!options.native, snapshot.hash);
-  const existing = import_node_fs16.default.existsSync(previous) && !import_node_fs16.default.existsSync(import_node_path14.default.join(root(options.home), "configuring"));
+  const github = options.github ? githubGrant(root(options.home)) : void 0;
+  const begin = () => beginConfiguration(root(options.home), changes, !!options.supervised, !!options.automatic, !!options.native, snapshot.hash, github);
+  const existing = import_node_fs17.default.existsSync(previous) && !import_node_fs17.default.existsSync(import_node_path15.default.join(root(options.home), "configuring"));
   const started = existing ? void 0 : begin();
   if (!check2 || !trackWriter) throw new Error("setup requires installation ownership");
   const adoption = await check2();
   if (!["bootstrapped", "ready", "recovered"].includes(adoption.status)) throw new Error(`installation ${adoption.status}; setup has not configured routing`);
   const apply = started ?? begin();
   for (const runtime of selected) for (const name of SKILLS) {
-    const target = import_node_path14.default.join(options.home, `.${runtime}/skills`, name);
-    if (runtime === "codex" && !import_node_fs16.default.lstatSync(target, { throwIfNoEntry: false })) continue;
-    import_node_fs16.default.mkdirSync(import_node_path14.default.dirname(target), { recursive: true });
-    if (import_node_fs16.default.existsSync(target) && import_node_fs16.default.realpathSync(target) === import_node_fs16.default.realpathSync(import_node_path14.default.join(shared, name))) continue;
-    if (import_node_fs16.default.lstatSync(target, { throwIfNoEntry: false })) {
-      const backup = import_node_path14.default.join(root(options.home), "runtime-backups", import_node_path14.default.relative(options.home, target));
-      if (import_node_fs16.default.lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`backup collision: ${backup}`);
-      import_node_fs16.default.mkdirSync(import_node_path14.default.dirname(backup), { recursive: true });
-      import_node_fs16.default.renameSync(target, backup);
+    const target = import_node_path15.default.join(options.home, `.${runtime}/skills`, name);
+    if (runtime === "codex" && !import_node_fs17.default.lstatSync(target, { throwIfNoEntry: false })) continue;
+    import_node_fs17.default.mkdirSync(import_node_path15.default.dirname(target), { recursive: true });
+    if (import_node_fs17.default.existsSync(target) && import_node_fs17.default.realpathSync(target) === import_node_fs17.default.realpathSync(import_node_path15.default.join(shared, name))) continue;
+    if (import_node_fs17.default.lstatSync(target, { throwIfNoEntry: false })) {
+      const backup = import_node_path15.default.join(root(options.home), "runtime-backups", import_node_path15.default.relative(options.home, target));
+      if (import_node_fs17.default.lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`backup collision: ${backup}`);
+      import_node_fs17.default.mkdirSync(import_node_path15.default.dirname(backup), { recursive: true });
+      import_node_fs17.default.renameSync(target, backup);
     }
-    import_node_fs16.default.symlinkSync(import_node_path14.default.join(shared, name), target);
+    import_node_fs17.default.symlinkSync(import_node_path15.default.join(shared, name), target);
   }
   const finish = await apply(trackWriter);
   if (bindingSnapshot(options.home, changes).hash !== snapshot.hash) throw new Error("hook decisions changed during setup");
   atomicWriteText(previous, JSON.stringify({
+    github,
     clients: selected,
     node: process.execPath,
     automatic: !!options.automatic,
     native: !!options.native,
-    ...options.native ? { grant: registration.native === true && typeof registration.grant === "string" ? registration.grant : (0, import_node_crypto12.randomUUID)() } : {},
+    ...options.native ? { grant: registration.native === true && typeof registration.grant === "string" ? registration.grant : (0, import_node_crypto13.randomUUID)() } : {},
     hookBindings: snapshot.hash,
     permissions: Object.fromEntries(changes.map((change) => [change.path, permission(change.path)]))
   }));
@@ -10937,8 +11111,8 @@ async function setup(options, check2, trackWriter) {
 async function route(options, ports, releaseOnly = false) {
   if (options.operation === "read-only" && options.advisoryAssessment) throw new Error("read-only routes reject --advisory-assessment; keep the assessment in memory");
   const context = { cwd: ports.cwd ?? process.cwd(), registryPath: registryPath(options) };
-  const pointer = import_node_path14.default.join(root(options.home), "current");
-  const generation = () => import_node_fs16.default.lstatSync(pointer, { throwIfNoEntry: false, bigint: true })?.ctimeNs;
+  const pointer = import_node_path15.default.join(root(options.home), "current");
+  const generation = () => import_node_fs17.default.lstatSync(pointer, { throwIfNoEntry: false, bigint: true })?.ctimeNs;
   const initial = generation();
   const inspect = () => inspectRelease(options.home, options.loadedVersion, (ports.now ?? Date.now)());
   const peerRelease = checkScope(options, context.cwd, inspect, isUnknownRecord(ports.hookInput) ? ports.hookInput : void 0);
@@ -10947,8 +11121,8 @@ async function route(options, ports, releaseOnly = false) {
   if (vault) validateAuthority(vault);
   const readOnly = options.operation === "read-only";
   const scope = { ...options, registry: context.registryPath };
-  const pinned = initial ? import_node_fs16.default.realpathSync(pointer) : void 0;
-  const id = pinned && import_node_path14.default.basename(pinned);
+  const pinned = initial ? import_node_fs17.default.realpathSync(pointer) : void 0;
+  const id = pinned && import_node_path15.default.basename(pinned);
   const routing = instructions(options.home, options.runtime);
   if (!readOnly) {
     const loaded = pinned && options.loadedVersion ? peerRelease ?? inspect() : void 0;
@@ -10986,25 +11160,25 @@ async function route(options, ports, releaseOnly = false) {
     const advisories = release.advisories ?? [];
     if (vault && advisories.length) {
       const governance = readOnly ? void 0 : governanceEvidence(vault, options.operation, scope, 0);
-      const evidenceDigest = (0, import_node_crypto12.createHash)("sha256").update(JSON.stringify({ governance, registry: context.registryPath, session: options.session, root: vault.root, operation: options.operation, installed: release.installedVersion, loaded: release.loadedVersion, advisories })).digest("hex");
+      const evidenceDigest = (0, import_node_crypto13.createHash)("sha256").update(JSON.stringify({ governance, registry: context.registryPath, session: options.session, root: vault.root, operation: options.operation, installed: release.installedVersion, loaded: release.loadedVersion, advisories })).digest("hex");
       const assessmentRequest = { root: vault.root, operation: options.operation, installedVersion: release.installedVersion, loadedVersion: release.loadedVersion, advisoryIds: advisories.map((advisory) => advisory.id), evidenceDigest };
-      if (!options.advisoryAssessment) return { runtime: options.runtime, routing, generation: id, skillRoot: pinned ? import_node_path14.default.join(pinned, "skills") : void 0, release, assessmentRequest, vault: { root: vault.root, status: "advisory-assessment-required", operation: options.operation }, instruction: "Active authorized runtime must assess the verified advisories before this operation. Local reads remain available under the contract." };
+      if (!options.advisoryAssessment) return { runtime: options.runtime, routing, generation: id, skillRoot: pinned ? import_node_path15.default.join(pinned, "skills") : void 0, release, assessmentRequest, vault: { root: vault.root, status: "advisory-assessment-required", operation: options.operation }, instruction: "Active authorized runtime must assess the verified advisories before this operation. Local reads remain available under the contract." };
       const assessment = record2(options.advisoryAssessment);
       if (assessment.root !== vault.root || assessment.evidenceDigest !== evidenceDigest || assessment.operation !== options.operation || assessment.installedVersion !== release.installedVersion || assessment.loadedVersion !== release.loadedVersion || !Array.isArray(assessment.advisoryIds) || JSON.stringify([...assessment.advisoryIds].sort()) !== JSON.stringify(advisories.map((advisory) => advisory.id).sort()) || typeof assessment.rationale !== "string" || !assessment.rationale.trim()) throw new Error("advisory assessment does not match this operation and release evidence");
       if (assessment.proceed !== true) return { runtime: options.runtime, release, vault: { root: vault.root, status: "advisory-paused", operation: options.operation }, assessment };
     }
-    const observationOptions = { governance: scope, stateDir: import_node_path14.default.join(options.home, ".local/state/knowledge-loom"), ...ports.now ? { now: ports.now } : {} };
+    const observationOptions = { governance: scope, stateDir: import_node_path15.default.join(options.home, ".local/state/knowledge-loom"), ...ports.now ? { now: ports.now } : {} };
     const observation = vault ? options.operation === "sync" ? await synchronizeVault(vault, observationOptions) : await accessVault(vault, { ...observationOptions, statusOnly: readOnly }) : { status: "not-applicable" };
-    return { runtime: options.runtime, release, vault: observation, routing, generation: id, skillRoot: pinned ? import_node_path14.default.join(pinned, "skills") : void 0, semanticReconciliation: "active-authorized-runtime", loadedInstructions: options.loadedVersion ?? "unknown" };
+    return { runtime: options.runtime, release, vault: observation, routing, generation: id, skillRoot: pinned ? import_node_path15.default.join(pinned, "skills") : void 0, semanticReconciliation: "active-authorized-runtime", loadedInstructions: options.loadedVersion ?? "unknown" };
   }
 }
 function previewSetup(options) {
   const { home } = options;
   const installations = [".agents/skills", ".codex/skills", ".claude/skills"].flatMap((directory) => SKILLS.flatMap((name) => {
-    const target = import_node_path14.default.join(home, directory, name);
-    return import_node_fs16.default.lstatSync(target, { throwIfNoEntry: false }) ? [{ path: target, canonical: import_node_fs16.default.realpathSync(target) }] : [];
+    const target = import_node_path15.default.join(home, directory, name);
+    return import_node_fs17.default.lstatSync(target, { throwIfNoEntry: false }) ? [{ path: target, canonical: import_node_fs17.default.realpathSync(target) }] : [];
   }));
-  const duplicates = installations.filter((installation) => !installation.path.startsWith(import_node_path14.default.join(home, ".agents/skills") + import_node_path14.default.sep) && installation.canonical !== installations.find((candidate) => candidate.path === import_node_path14.default.join(home, ".agents/skills", import_node_path14.default.basename(installation.path)))?.canonical);
+  const duplicates = installations.filter((installation) => !installation.path.startsWith(import_node_path15.default.join(home, ".agents/skills") + import_node_path15.default.sep) && installation.canonical !== installations.find((candidate) => candidate.path === import_node_path15.default.join(home, ".agents/skills", import_node_path15.default.basename(installation.path)))?.canonical);
   const plugins = pluginOwners(home, clients(home, options.selected));
   const changes = configuration(options);
   return {
@@ -11015,6 +11189,8 @@ function previewSetup(options) {
     status: "preview",
     owner: "shared-skills",
     automaticMaintenance: !!options.automatic,
+    githubMetadata: !!options.github,
+    ...options.github ? { githubPermission: "System curl receives the active gh credential for GitHub release metadata during manual checks and due checks on governed, non-read-only routes. Native background checks and supervised session exit checks each require separate enablement." } : {},
     nativeMaintenance: !!options.native,
     supervised: !!options.supervised,
     runtimes: Object.fromEntries(clients(home, options.selected).map((runtime) => [runtime, { version: "unknown", reload: "unknown", loadedVersion: "unknown", hookActivation: "unverified", instructionRoute: "user-level" }])),
@@ -11023,12 +11199,12 @@ function previewSetup(options) {
 }
 function checkScope(options, cwd, inspect, event) {
   const { home } = options;
-  const receipt = import_node_path14.default.join(root(home), "runtimes.json");
-  const managed = import_node_fs16.default.existsSync(receipt);
+  const receipt = import_node_path15.default.join(root(home), "runtimes.json");
+  const managed = import_node_fs17.default.existsSync(receipt);
   const peerPreference = checkProject(home, cwd, managed && codexSession(options, event));
   if (!managed) return;
   const release = peerPreference ? inspect() : void 0;
-  if (release ? release.status !== "read-only" : digest(receipt) !== record2(import_node_path14.default.join(root(home), "state.json")).bindingsHash) {
+  if (release ? release.status !== "read-only" : digest(receipt) !== record2(import_node_path15.default.join(root(home), "state.json")).bindingsHash) {
     throw new Error("runtime ownership changed");
   }
   checkRouting(home);
@@ -11047,8 +11223,8 @@ async function toolHook(input, options, ports) {
       if (typeof toolInput.file_path !== "string") return {};
       const vault = resolveApplicableVault({ cwd, registryPath: registryPath(options) });
       if (!vault) return {};
-      const file = import_node_path14.default.resolve(cwd, toolInput.file_path);
-      if (!import_node_fs16.default.existsSync(file) || !isWithin(vault.root, import_node_fs16.default.realpathSync(file))) return {};
+      const file = import_node_path15.default.resolve(cwd, toolInput.file_path);
+      if (!import_node_fs17.default.existsSync(file) || !isWithin(vault.root, import_node_fs17.default.realpathSync(file))) return {};
     }
     const result = await route({ ...options, operation: "read-only", mode: tool === "Skill" ? "skill" : "project" }, { ...ports, cwd, hookInput: input }, tool === "Skill");
     return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: JSON.stringify(result) } };
@@ -11057,12 +11233,16 @@ async function toolHook(input, options, ports) {
   }
 }
 async function runRuntime(command2, args, ports = {}) {
-  const options = { home: import_node_os6.default.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
+  const options = { home: import_node_os7.default.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
   const seen = /* @__PURE__ */ new Set();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
     if (seen.has(flag)) throw new Error("duplicate option: " + flag);
     seen.add(flag);
+    if (flag === "--github-metadata" && command2 === "setup") {
+      options.github = true;
+      continue;
+    }
     if (flag === "--wait-idle" && command2 === "setup") {
       options.waitIdle = true;
       continue;
@@ -11089,9 +11269,9 @@ async function runRuntime(command2, args, ports = {}) {
     }
     const value = args[++index];
     if (!value || value.startsWith("--")) throw new Error(`missing value: ${flag}`);
-    if (flag === "--home") options.home = import_node_fs16.default.realpathSync(value);
+    if (flag === "--home") options.home = import_node_fs17.default.realpathSync(value);
     else if (flag === "--review" && command2 === "setup") options.review = value;
-    else if (flag === "--source") options.source = import_node_path14.default.resolve(value);
+    else if (flag === "--source") options.source = import_node_path15.default.resolve(value);
     else if (flag === "--runtime") {
       if (value !== "codex" && value !== "claude") throw new Error("runtime must be codex or claude");
       options.runtime = value;
@@ -11115,7 +11295,7 @@ async function runRuntime(command2, args, ports = {}) {
   }
   if (process.env.KNOWLEDGE_LOOM_READ_ONLY === "1" && (options.operation !== "read-only" || command2 === "setup" && options.apply))
     throw new Error("read-only session");
-  options.home = import_node_fs16.default.realpathSync(options.home);
+  options.home = import_node_fs17.default.realpathSync(options.home);
   assertHomeDirectories(options.home);
   if (seen.has("--operation") && options.operation === "read-only" && command2 !== "route" && command2 !== "hook") throw new Error("read-only operation requires route or hook");
   if (options.resolution && options.operation !== "sync") throw new Error("resolution requires --operation sync");
@@ -11128,24 +11308,26 @@ async function runRuntime(command2, args, ports = {}) {
       checkProject(options.home, ports.cwd ?? process.cwd(), codexSession(options));
     }
     const configured = installed.status === "read-only";
-    const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record2(import_node_path14.default.join(root(options.home), "runtimes.json")).automatic === true;
-    const nativeMaintenance = configured && record2(import_node_path14.default.join(root(options.home), "runtimes.json")).native === true;
-    return { nativeMaintenance, status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
+    const automaticMaintenance = configured && "supervised" in installed && !!installed.supervised && record2(import_node_path15.default.join(root(options.home), "runtimes.json")).automatic === true;
+    const nativeMaintenance = configured && record2(import_node_path15.default.join(root(options.home), "runtimes.json")).native === true;
+    const grant = configured && record2(import_node_path15.default.join(root(options.home), "runtimes.json")).github;
+    const githubMetadata = typeof grant === "string" && grant === githubGrant(root(options.home));
+    return { githubMetadata, nativeMaintenance, status: configured ? "configured" : "routing-incomplete", automaticMaintenance, runtimeExecution: "requires smoke verification", installed, projectOverrides: "unverified", loadedInstructions: "unknown" };
   }
   if (command2 === "setup") {
     if (options.native && options.supervised) throw new Error("choose one maintenance mode");
     if (options.automatic && !options.supervised) throw new Error("--auto-maintain requires --supervised");
     if (!options.apply) return setup(options);
-    const lock = import_node_path14.default.join(root(options.home), "setup.git");
-    import_node_fs16.default.mkdirSync(root(options.home), { recursive: true });
-    if (!import_node_fs16.default.existsSync(import_node_path14.default.join(lock, "HEAD")) && (0, import_node_child_process11.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize setup lock");
+    const lock = import_node_path15.default.join(root(options.home), "setup.git");
+    import_node_fs17.default.mkdirSync(root(options.home), { recursive: true });
+    if (!import_node_fs17.default.existsSync(import_node_path15.default.join(lock, "HEAD")) && (0, import_node_child_process12.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize setup lock");
     if (!options.source) throw new Error("setup requires source");
     const source = options.source;
     const locked = await withVaultLock(lock, () => withInstallation({
       command: "bootstrap",
       home: options.home,
       source,
-      targets: [import_node_path14.default.join(options.home, ".agents/skills")],
+      targets: [import_node_path15.default.join(options.home, ".agents/skills")],
       bootstrapRunner: process.argv[1],
       setup: true,
       migrate: options.migrate,
@@ -11155,12 +11337,12 @@ async function runRuntime(command2, args, ports = {}) {
     return locked.value;
   }
   if (command2 === "route" || command2 === "hook") {
-    const file = import_node_path14.default.join(root(options.home), "runtimes.json");
-    if (import_node_fs16.default.existsSync(file) && !clients(options.home).includes(options.runtime)) throw new Error("runtime is outside the approved installation");
+    const file = import_node_path15.default.join(root(options.home), "runtimes.json");
+    if (import_node_fs17.default.existsSync(file) && !clients(options.home).includes(options.runtime)) throw new Error("runtime is outside the approved installation");
   }
   if (command2 === "route") return route(options, ports);
   if (command2 === "hook") {
-    const input = ports.hookInput ?? JSON.parse(import_node_fs16.default.readFileSync(0, "utf8") || "{}");
+    const input = ports.hookInput ?? JSON.parse(import_node_fs17.default.readFileSync(0, "utf8") || "{}");
     if (isUnknownRecord(input) && input.hook_event_name === "PreToolUse") return toolHook(input, options, ports);
     if (!isUnknownRecord(input) || !NOTICE_EVENTS.some((event) => event === input.hook_event_name)) return {};
     const cwd = typeof input.cwd === "string" ? input.cwd : ports.cwd ?? process.cwd();
@@ -11168,12 +11350,12 @@ async function runRuntime(command2, args, ports = {}) {
     const peerRelease = checkScope(options, cwd, inspect, input);
     const notice = applicabilityNotice(cwd, registryPath(options));
     if (input.hook_event_name === "UserPromptSubmit") return notice ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } } : {};
-    const registration = import_node_path14.default.join(root(options.home), "runtimes.json");
-    if (!peerRelease && process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && import_node_fs16.default.existsSync(registration) && record2(registration).native === true) {
+    const registration = import_node_path15.default.join(root(options.home), "runtimes.json");
+    if (!peerRelease && process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && import_node_fs17.default.existsSync(registration) && record2(registration).native === true) {
       const installed = inspect();
       if ("skillRoot" in installed && installed.skillRoot && (installed.freshness !== "cached" || installed.preparedVersion)) {
-        const job = (0, import_node_child_process11.spawn)(process.execPath, [
-          import_node_path14.default.resolve(installed.skillRoot, "../managed/maintenance.cjs"),
+        const job = (0, import_node_child_process12.spawn)(process.execPath, [
+          import_node_path15.default.resolve(installed.skillRoot, "../managed/maintenance.cjs"),
           "use",
           "--home",
           options.home,
@@ -11199,7 +11381,7 @@ async function main() {
     console.log(ABI);
     return;
   }
-  const ports = { executable: import_node_fs17.default.readFileSync(__filename) };
+  const ports = { executable: import_node_fs18.default.readFileSync(__filename) };
   if (["setup", "route", "hook", "runtime-status"].includes(command2 ?? "")) {
     for (; ; ) {
       try {
@@ -11213,11 +11395,11 @@ async function main() {
     }
   }
   if (command2 === "--help") {
-    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate] [--runtime codex|claude] [--supervised [--auto-maintain] | --native-maintain] [--review HASH] [--wait-idle]\nmaintenance session [--read-only] -- CLIENT [ARGS...]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
+    console.log("maintenance setup --source PATH [--home PATH] [--apply] [--migrate] [--runtime codex|claude] [--supervised [--auto-maintain] | --native-maintain] [--github-metadata] [--review HASH] [--wait-idle]\nmaintenance session [--read-only] -- CLIENT [ARGS...]\nmaintenance runtime-status [--home PATH]\nmaintenance route --runtime codex|claude --mode skill|project [--selector PATH | --id ID] [--session RUNTIME/NONCE --governed EVIDENCE] [--registry PATH] [--home PATH] [--loaded-version VERSION] [--operation access|read-only|sync] [--resolution PATH] [--advisory-assessment PATH]\nmaintenance bootstrap --source PATH --target PATH [--target PATH] [--home PATH]\nmaintenance status|use [--home PATH] [--loaded-version VERSION] [--pin VERSION|none]");
     return;
   }
   if (command2 !== "bootstrap" && command2 !== "status" && command2 !== "use") throw new Error("expected bootstrap, status, or use; see --help");
-  const options = { command: command2, home: import_node_os7.default.homedir(), bootstrapRunner: process.argv[1] };
+  const options = { command: command2, home: import_node_os8.default.homedir(), bootstrapRunner: process.argv[1] };
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
@@ -11238,12 +11420,12 @@ async function main() {
     console.log(JSON.stringify(inspectRelease(options.home, options.loadedVersion, Date.now()), null, 2));
     return;
   }
-  const checkScope2 = () => checkProject(import_node_fs17.default.realpathSync(options.home), process.cwd());
+  const checkScope2 = () => checkProject(import_node_fs18.default.realpathSync(options.home), process.cwd());
   if (command2 === "use" && process.env.KNOWLEDGE_LOOM_READ_ONLY === "1") throw new Error("read-only session");
   if (command2 === "use") checkScope2();
   const run = () => maintain(options, command2 === "use" ? { ...ports, checkScope: checkScope2 } : ports);
-  const root2 = import_node_path15.default.join(options.home, ".local/share/knowledge-loom");
-  const receipt = import_node_path15.default.join(root2, "runtimes.json");
+  const root2 = import_node_path16.default.join(options.home, ".local/share/knowledge-loom");
+  const receipt = import_node_path16.default.join(root2, "runtimes.json");
   const background = options.afterStart !== void 0 && !options.resumeStart;
   const job = background ? admitNativeJob(receipt) : void 0;
   if (background && job === void 0) return;
@@ -11256,14 +11438,14 @@ async function main() {
         if (!nativeIdle()) continue;
         const fd2 = admitWriter(root2);
         if (fd2 === void 0) continue;
-        import_node_fs17.default.closeSync(fd2);
+        import_node_fs18.default.closeSync(fd2);
       }
       result = await run();
     }
     console.log(JSON.stringify(result, null, 2));
     if (["failed", "backoff", "busy", "not-bootstrapped"].includes(result.status)) process.exitCode = 1;
   } finally {
-    if (job !== void 0) import_node_fs17.default.closeSync(job);
+    if (job !== void 0) import_node_fs18.default.closeSync(job);
   }
 }
 main().catch((error) => {

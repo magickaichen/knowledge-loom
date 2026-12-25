@@ -108,6 +108,54 @@ Use `use --pin VERSION` to request a published compatible release, including a d
 Use `use --pin none` to return to the newest stable release. Every activation uses a fresh
 directory, including a rollback to an earlier version. Renew governance after each switch.
 
+## GitHub CLI and public requests
+
+Release checks are anonymous by default, including after an upgrade. Starting with
+0.12.3 you can separately authorize the system curl to receive the **full credential**
+of the active github.com account from GitHub CLI through a private pipe. This applies
+to manual checks, pin changes and any background checks you separately authorize.
+It grants no startup, supervision, activation or vault permissions.
+
+Preview and apply on each device from the installed release. These commands show
+manual maintenance. Keep your existing runtime and maintenance flags in both
+commands if you want to retain them, including `--native-maintain` where applicable.
+
+```sh
+cd "$HOME/.local/share/knowledge-loom/current"
+node managed/maintenance.cjs setup --source "$PWD" --github-metadata
+node managed/maintenance.cjs setup --source "$PWD" --github-metadata --apply
+node "$HOME/.local/share/knowledge-loom/maintenance.cjs" runtime-status
+```
+
+Check `githubMetadata` and the maintenance mode. To revoke, repeat preview and apply
+without `--github-metadata` and confirm `githubMetadata` is false. Authorization is bound
+to the local installation directory. Check it again after restoring a backup. A rollback
+to an older runner suspends credential use. Revoke before rollback if you want it to
+stay off when you upgrade again.
+
+Authenticated checks require the OS account home, a private default `~/.config/gh`
+with user-owned, unlinked regular configuration files (mode 0600), and a trusted
+`gh` in `/usr/bin`, `/opt/homebrew/bin` or `/usr/local/bin` supporting local account
+lookup and `auth token --user`. On macOS or Linux they also require system
+`/usr/bin/python3` and `/usr/bin/curl` with HTTPS and variable expansion (8.3+).
+The anonymous path requires neither curl nor gh. The runner ignores project tools,
+proxy settings, alternate CLI configuration paths and token environment variables.
+
+If gh or its default login file is absent at the start, the check uses the public API.
+A present file with no identifiable active account is ambiguous. Unknown login state,
+an account change, unsupported tools, unsafe permissions and request failures stop
+the check. Check your local gh login, file permissions and system tools, or revoke
+the grant to use public requests. Respect the retry time in `status`. The runner
+never retries an authenticated failure anonymously. Archives always use public HTTPS.
+
+**First upgrade.** The installed runner handles the whole check. Versions 0.12.1
+and 0.12.2 still need public API quota to stage 0.12.3. If pinned to 0.12.2,
+run `use --pin none` in an authorized window to return to the latest stable release.
+A failed check can already have cleared the pin. Respect the retry time and run
+`use` again. Native maintenance can activate a prepared compatible patch at an
+authorized idle startup. The launcher stays in place and loads the new runner on
+the next invocation. Rolling back restores the earlier runner's network behavior.
+
 ## Release trust and recovery
 
 The GitHub repository, its published stable tags, GitHub API and HTTPS transport form
@@ -115,7 +163,10 @@ the trust boundary. A tag resolves to a commit and tree. The owner compares the 
 package, runner, interface, four skill trees and optional advisories against the Git blob
 IDs and file modes from that tree. Skill scripts must be executable (100755), other
 files regular (100644). Every skill must include matching protocol and synchronization
-rules. Init and audit must agree on the managed contract schema. It rejects truncated trees and redirects. It checks the approved
+rules. Init and audit must agree on the managed contract schema. Loom rejects truncated trees.
+All release requests reject redirects. For authenticated metadata, Loom uses
+system curl to request repository ID 1313505044 on api.github.com
+and checks the canonical repository URLs in the returned objects. It checks the approved
 interface digest before running the candidate probe. The probe must understand the current
 registrations without changing them. The build checks the distributed runner against source.
 This provides no independent signature against repository or publisher compromise.

@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { zipSync } from "fflate";
 import { build } from "esbuild";
 import { PACKAGE_ROOT, temporaryDirectory, copyReleaseFixture, copyFixture, routed } from "./helpers.ts";
+import { transport } from "../src/maintenance/github.ts";
 import { maintain } from "../src/maintenance/maintenance.ts";
 import { beginConfiguration } from "../src/maintenance/configuration.ts";
 import { runRuntime } from "../src/maintenance/runtime.ts";
@@ -28,15 +29,15 @@ function fixture(t: TestContext) {
   return { home, root, entry, current, env, call, setup };
 }
 
-function publish(home: string, next: boolean, defect?: "missing" | "mode" | "patch") {
+function publish(home: string, next: boolean, defect?: "missing" | "mode" | "patch", directory = PACKAGE_ROOT) {
   const revision = "d".repeat(40);
   const files: Record<string, Buffer> = {};
   const tree = [];
-  const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-  const version = defect === "patch" ? "0.12.3" : next ? "9.0.0" : pkg.version;
+  const pkg = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+  const version = defect === "patch" ? "0.12.4" : next ? "9.0.0" : pkg.version;
   for (const file of ["package.json", ...["skills", "managed"].flatMap(dir =>
-    fs.readdirSync(path.join(PACKAGE_ROOT, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
-    const source = path.join(PACKAGE_ROOT, file);
+    fs.readdirSync(path.join(directory, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
+    const source = path.join(directory, file);
     if (!fs.statSync(source).isFile() || (defect === "missing" && file.endsWith("/synchronization.md"))) continue;
     let bytes = fs.readFileSync(source);
     if (next && file === "package.json") bytes = Buffer.from(JSON.stringify({ ...pkg, version }));
@@ -49,17 +50,258 @@ function publish(home: string, next: boolean, defect?: "missing" | "mode" | "pat
   const stub = path.join(home, "fetch.cjs");
   fs.writeFileSync(stub, `
 const fs = require("node:fs");
+function metadata(url) {
+  if (url.endsWith("/releases?per_page=100&page=1")) return [{tag_name:"v${version}",published_at:"2026",draft:false,prerelease:false}];
+  if (url.endsWith("/git/ref/tags/v${version}")) return {object:{type:"commit",sha:"${revision}"}};
+  if (url.endsWith("/git/commits/${revision}")) return {sha:"${revision}",tree:{sha:"${revision}"}};
+  if (url.endsWith("/git/trees/${revision}?recursive=1")) return ${JSON.stringify({ sha: revision, tree, truncated: false })};
+  throw Error(url);
+}
 global.fetch = async url => {
   fs.appendFileSync(__dirname+"/requests", url+"\\n");
-  if (url.endsWith("/releases?per_page=100&page=1")) return Response.json([{tag_name:"v${version}",published_at:"2026",draft:false,prerelease:false}]);
-  if (url.endsWith("/git/ref/tags/v${version}")) return Response.json({object:{type:"commit",sha:"${revision}"}});
-  if (url.endsWith("/git/commits/${revision}")) return Response.json({sha:"${revision}",tree:{sha:"${revision}"}});
-  if (url.endsWith("/git/trees/${revision}?recursive=1")) return Response.json(${JSON.stringify({ sha: revision, tree, truncated: false })});
   if (url.endsWith("/zip/${revision}")) return new Response(fs.readFileSync(__dirname+"/candidate.zip"));
-  throw Error(url);
+  return Response.json(metadata(url));
 };`);
   return stub;
 }
+
+function simulateGh(home: string, stub: string, mode: string, version = "0.12.4") {
+  fs.mkdirSync(path.join(home, ".config/gh"), { recursive: true });
+  if (mode !== "missing") fs.writeFileSync(path.join(home, ".config/gh/hosts.yml"), "", { mode: 0o600 });
+  if (mode === "permissions") fs.chmodSync(path.join(home, ".config/gh/hosts.yml"), 0o666);
+  fs.appendFileSync(stub, `
+const mode = ${JSON.stringify(mode)};
+const assert = require("node:assert/strict");
+require("node:os").userInfo = () => ({ homedir: __dirname });
+const binary = "/usr/bin/gh";
+for (const name of ["existsSync","realpathSync","statSync","lstatSync"]) {
+  const original = fs[name];
+  fs[name] = (file,...args) => {
+    if (typeof file !== "string" || !file.endsWith("/bin/gh")) return original(file,...args);
+    if (mode === "absent" || file !== binary) return undefined;
+    if (name === "realpathSync") return file;
+    return {uid:0,mode:0o755,isFile:()=>true,isDirectory:()=>false};
+  };
+}
+const child = require("node:child_process"), spawnGh = child.spawnSync;
+child.spawnSync = (file,args,opts) => {
+  if (file === "/usr/bin/curl") return {status:mode === "unsupported" ? 2 : 0};
+  if (file !== binary && !String(args[3]).includes("termios.FIONREAD")) return spawnGh(file,args,opts);
+  assert.equal(opts.cwd, "/");
+  assert.equal(opts.env.GH_CONFIG_DIR, __dirname + "/.config/gh");
+  assert.equal(opts.env.GH_PROMPT_DISABLED, "1");
+  assert.equal(opts.env.PATH, "/usr/bin:/bin");
+  for (const key of ["NODE_OPTIONS","GH_TOKEN","GH_HOST","HTTPS_PROXY","GH_DEBUG"]) assert.equal(opts.env[key], undefined);
+  assert.deepEqual(opts.stdio, ["ignore","pipe","ignore"]);
+  if (file === binary) {
+    assert.deepEqual(args,["config","get","user","--host","github.com"]);
+    fs.appendFileSync(__dirname+"/gh-log","auth\\n");
+    return {status:mode === "failure" ? 1 : 0,stdout:"fixture"};
+  }
+  assert.deepEqual(args.slice(0,3), ["-I","-B","-c"]);
+  assert.equal(args[4],binary);
+  assert.equal(args[5],"fixture");
+  assert.equal(opts.maxBuffer, 32*1024*1024);
+  const endpoint = args[6];
+  fs.appendFileSync(__dirname+"/gh-log","api "+endpoint+"\\n");
+  if (mode === "changed") return {status:2};
+  if (mode === "timeout") return {status:null,error:Error("ETIMEDOUT secret-marker")};
+  if (mode === "network" || mode === "limit") return {status:1,stderr:"secret-marker",stdout:mode === "limit" ? "HTTP 403" : "offline"};
+  if (mode === "invalid") return {status:0,stdout:"secret-marker"};
+  const base = "https://api.github.com/repos/magickaichen/knowledge-loom/";
+  const revision = "d".repeat(40), tag = "e".repeat(40);
+  const page = "releases?per_page=100&page=";
+  if (mode === "pageFailure" && endpoint === page+"2") return {status:1,stderr:"secret-marker"};
+  const value = endpoint === "git/tags/"+tag ? {url:base+"git/tags/"+tag,object:{type:"commit",sha:revision}} :
+    metadata(base+(endpoint === page+"2" ? page+"1" : endpoint));
+  if (Array.isArray(value)) {
+    value[0].url = base+"releases/1";
+    if (endpoint === page+"1" && ["paged","pageFailure"].includes(mode)) {
+      return {status:0,stdout:JSON.stringify(Array(100).fill({...value[0],draft:true}))};
+    }
+  } else if (endpoint.startsWith("git/ref/")) {
+    value.object = {type:"tag",sha:tag};
+    value.url = mode === "origin" ? "https://example.org/git/refs/tags/v0.12.4" : base+"git/refs/tags/v${version}";
+  } else if (endpoint === "git/commits/"+revision) value.url = base+"git/commits/"+revision;
+  else if (endpoint === "git/trees/"+revision+"?recursive=1") value.url = base+"git/trees/"+revision;
+  if (mode === "bad" && Array.isArray(value.tree)) value.tree[0].sha = "0".repeat(40);
+  return {status:0,stdout:JSON.stringify(value)};
+};
+const request = global.fetch;
+global.fetch = async (url,options) => {
+  assert.equal(options.redirect,"error");
+  assert.deepEqual(Object.keys(options.headers),["Accept"]);
+  if (url.startsWith("https://codeload.github.com/magickaichen/knowledge-loom/zip/") || ["absent","missing"].includes(mode)) return request(url);
+  fs.writeFileSync(__dirname+"/anonymous","403");
+  return new Response(null,{status:403});
+};
+require("node:module").syncBuiltinESMExports();
+`);
+}
+
+test("release checks select gh once and keep authenticated failures out of the public fallback", t => {
+  for (const mode of ["success", "paged", "pageFailure", "permissions", "unsupported", "changed", "absent", "missing", "failure", "network", "timeout", "limit", "invalid", "origin", "bad"]) {
+    const { home, entry, setup, current, call, env } = fixture(t);
+    setup("--supervised", "--github-metadata");
+    const previous = current();
+    const stub = publish(home, true, "patch");
+    simulateGh(home, stub, mode);
+    Object.assign(env, { GH_TOKEN: "synthetic", GH_CONFIG_DIR: home, GH_HOST: "example.org", GH_DEBUG: "api" });
+    const result = call("-r", stub, entry, "use", "--pin", "0.12.4");
+    const success = ["success", "paged", "absent", "missing"].includes(mode);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.status, success ? "updated" : "failed", mode + result.stdout);
+    assert.equal(current() === previous, !success);
+    assert.equal(fs.existsSync(path.join(home, "anonymous")), false);
+    assert.doesNotMatch(result.stdout + result.stderr, /secret-marker|synthetic/);
+    const log = path.join(home, "gh-log");
+    if (["absent","missing","permissions","unsupported"].includes(mode)) assert.ok(!fs.existsSync(log));
+    else {
+      const calls = fs.readFileSync(log, "utf8");
+      assert.equal(calls.match(/^auth/gm)?.length, 1);
+      if (mode === "paged" || mode === "pageFailure") {
+        assert.match(calls, /releases[?]per_page=100&page=2/);
+        assert.equal(calls.match(/^api /gm)?.length, mode === "paged" ? 6 : 2);
+      }
+      if (mode === "success") assert.equal(calls.match(/^api /gm)?.length, 5);
+    }
+    if (mode === "bad" || mode === "origin") assert.equal(report.recovery.paused, true);
+    if (mode === "timeout") assert.equal(report.recovery.paused, false);
+  }
+});
+
+test("the credential pipe rejects redirects before passing any response body to Loom", () => {
+  const script = String.raw`
+import os, subprocess as sp, sys
+from io import BytesIO
+from unittest.mock import patch
+class Fixture:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def poll(self): return 0
+def run(args, **opts):
+    assert args == ["fixture-gh", "auth", "token", "--hostname", "github.com", "--user", "fixture"]
+    os.write(opts["stdout"], b"fixture-only\n")
+def curl(args, **opts):
+    assert args[:2] == ["/usr/bin/curl", "-q"]
+    assert "--location" not in args and "-L" not in args
+    assert args[args.index("--max-redirs")+1] == "0"
+    assert args[-1] == "https://api.github.com/repositories/1313505044/releases?per_page=100&page=1"
+    assert os.read(opts["stdin"], 64) == b"fixture-only\n"
+    result = Fixture()
+    result.stdout = BytesIO(b"HTTP/2 302\r\nLocation: /end\r\n\r\nfixture-only")
+    return result
+sys.argv = ["test", "fixture-gh", "fixture", "releases?per_page=100&page=1"]
+with patch.object(sp, "check_output", return_value=b"fixture"), patch.object(sp, "run", run), patch.object(sp, "Popen", curl):
+    exec(sys.stdin.read())
+`;
+  const result = spawnSync("python3", ["-I", "-B", "-c", script], { input: transport, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 4, result.stderr);
+  assert.equal(result.stdout + result.stderr, "");
+});
+
+test("GitHub metadata needs a separate installation grant and setup can revoke it", t => {
+  const { home, root, entry, call, setup, current } = fixture(t);
+  const enabled = () => JSON.parse(call(entry, "runtime-status").stdout).githubMetadata;
+  const preview = call(runner, "setup", "--source", PACKAGE_ROOT, "--supervised", "--github-metadata");
+  const proposal = JSON.parse(preview.stdout);
+  assert.equal(proposal.githubMetadata, true);
+  assert.match(proposal.githubPermission, /manual checks and due checks on governed, non-read-only routes/);
+  assert.match(proposal.githubPermission, /Native background checks and supervised session exit checks each require separate enablement/);
+  setup("--supervised");
+  assert.equal(enabled(), false);
+  const stub = publish(home, true, "patch");
+  simulateGh(home, stub, "success");
+  const original = current();
+  const denied = call("-r", stub, entry, "use");
+  assert.match(denied.stdout, /HTTP 403/);
+  assert.equal(current(), original);
+  assert.ok(!fs.existsSync(path.join(home, "gh-log")));
+  setup("--supervised", "--github-metadata");
+  assert.equal(enabled(), true);
+  const active = JSON.parse(call(entry, "runtime-status").stdout);
+  assert.equal(active.nativeMaintenance, false);
+  assert.equal(active.automaticMaintenance, false);
+  const receipt = path.join(root, "runtimes.json");
+  const before = fs.readFileSync(receipt);
+  setup("--supervised");
+  assert.equal(enabled(), false);
+  const revoked = fs.readFileSync(receipt);
+  fs.writeFileSync(receipt, before);
+  const tampered = call("-r", stub, entry, "use");
+  assert.match(tampered.stdout, /runtime ownership changed/);
+  fs.writeFileSync(receipt, revoked);
+  fs.appendFileSync(stub, "\nDate.now = () => " + (JSON.parse(tampered.stdout).recovery.retryAt + 1) + ";");
+  assert.match(call("-r", stub, entry, "use").stdout, /HTTP 403/);
+  assert.ok(!fs.existsSync(path.join(home, "gh-log")));
+  assert.equal(current(), original);
+});
+
+test("native 0.12.1 pins 0.12.2, unpins anonymously and uses gh on the next due startup", async t => {
+  const { home, entry, root, env, call, current } = fixture(t);
+  const sources: string[] = [];
+  for (const commit of ["394be836434ce4baf47f73095b1e0d9ce25e4e73", "a2c8cc9becf5c2af365ed3f8cb87155f7216be49"]) {
+    if (spawnSync("git", ["cat-file", "-e", commit]).status !== 0) return t.skip("requires published 0.12.1 and 0.12.2 history");
+    const dir = path.join(home, commit);
+    fs.mkdirSync(dir);
+    const archive = spawnSync("git", ["archive", commit, "managed", "skills", "package.json"], { maxBuffer: 16000000 });
+    assert.equal(archive.status, 0);
+    assert.equal(spawnSync("tar", ["-xf", "-"], { cwd: dir, input: archive.stdout }).status, 0);
+    sources.push(dir);
+  }
+  const first = sources[0]!;
+  const stub = publish(home, false, undefined, sources[1]!);
+  const idle = `
+const cp = require("node:child_process"), run = cp.spawnSync;
+cp.spawnSync = (file,...args) => file === "/bin/ps" ? {status:0, stderr:"", stdout:process.pid+" node node"} : run(file,...args);
+require("node:module").syncBuiltinESMExports();
+`;
+  fs.appendFileSync(stub, idle);
+  const install = call("-r", stub, path.join(first, "managed/maintenance.cjs"), "setup", "--source", first, "--native-maintain", "--apply");
+  assert.equal(install.status, 0, install.stderr);
+  const launcher = fs.readFileSync(entry);
+  const state = () => JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
+  const trigger = async (done: () => boolean) => {
+    const hook = spawnSync(process.execPath, [entry, "hook", "--runtime", "claude"], {
+      env: { ...env, NODE_OPTIONS: "--require=" + stub }, cwd: home, encoding: "utf8",
+      input: JSON.stringify({ hook_event_name: "SessionStart", cwd: home }),
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    for (let i = 0; i < 150 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(done());
+  };
+  const activate = async (pin: string, version: string) => {
+    const result = call("-r", stub, entry, "use", "--pin", pin);
+    assert.equal(JSON.parse(result.stdout).status, "prepared", result.stdout);
+    await trigger(() => state().installedVersion === version && !state().pending);
+    assert.deepEqual(fs.readFileSync(entry), launcher);
+  };
+  await activate("0.12.2", "0.12.2");
+  assert.equal(state().pin, "0.12.2");
+  publish(home, false);
+  simulateGh(home, stub, "success", "0.12.3");
+  fs.appendFileSync(stub, idle);
+  const denied = call("-r", stub, entry, "use", "--pin", "none");
+  assert.match(denied.stdout, /HTTP 403/);
+  assert.equal(state().pin, undefined);
+  assert.equal(state().installedVersion, "0.12.2");
+  assert.ok(!fs.existsSync(path.join(home, "gh-log")));
+  publish(home, false);
+  fs.appendFileSync(stub, idle + "\nDate.now = () => " + (state().recovery.retryAt + 1) + ";");
+  await activate("none", "0.12.3");
+  assert.deepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), fs.readFileSync(runner));
+  const consent = call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--native-maintain", "--github-metadata", "--apply");
+  assert.equal(consent.status, 0, consent.stderr);
+  const checked = state().lastCheck;
+  simulateGh(home, stub, "success", "0.12.3");
+  fs.appendFileSync(stub, "\nDate.now = () => " + (checked + 8 * 86400000) + ";");
+  await trigger(() => state().lastCheck > checked);
+  assert.equal(fs.readFileSync(path.join(home, "gh-log"), "utf8").match(/^api /gm)?.length, 5);
+  publish(home, false, undefined, sources[1]!);
+  simulateGh(home, stub, "success", "0.12.2");
+  fs.appendFileSync(stub, idle + "\nDate.now = () => " + (checked + 9 * 86400000) + ";");
+  await activate("0.12.2", "0.12.2");
+});
 
 test("published 0.11.0 rejects the shipping archive, then explicit setup migrates both clients", async t => {
   const base = "539ebbb7189833f4c8fea7bae142af0570ea3236";
@@ -820,6 +1062,7 @@ test("published 0.12.0 drift recovers through the new installer without moving c
 test("native startup stages while busy, retries without a second event and respects revocation", async t => {
   const { home, current, entry, env, root, call } = fixture(t);
   const stub = publish(home, true, "patch");
+  simulateGh(home, stub, "success");
   const busy = path.join(home, "busy");
   fs.appendFileSync(stub, `
 const cp=require("node:child_process"), original=cp.spawnSync;
@@ -844,7 +1087,7 @@ require("node:module").syncBuiltinESMExports();
     for (let i = 0; i < 150 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 100));
     assert.ok(condition());
   };
-  setup("--native-maintain");
+  setup("--native-maintain", "--github-metadata");
   const previous = current();
   const state = () => JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
   const pinned = JSON.parse(call(entry, "route", "--runtime", "claude", "--mode", "skill", "--operation", "read-only").stdout).skillRoot;
@@ -859,19 +1102,19 @@ require("node:module").syncBuiltinESMExports();
   fs.unlinkSync(busy);
   await new Promise(resolve => setTimeout(resolve, 800));
   assert.equal(current(), previous);
-  setup("--native-maintain");
+  setup("--native-maintain", "--github-metadata");
   assert.notEqual(state().bindingsHash, grant);
   fs.writeFileSync(busy, "");
   trigger();
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(current(), previous);
   fs.unlinkSync(busy);
-  await until(() => state().installedVersion === "0.12.3");
+  await until(() => state().installedVersion === "0.12.4");
   assert.notEqual(current(), previous);
   assert.deepEqual(fs.readFileSync(dependency), originalBytes);
   assert.notDeepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), originalBytes);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.2");
-  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.3");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.3");
+  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.4");
 });
 
 
@@ -978,12 +1221,12 @@ test("a real reader holds admission beyond 240 retries and the same native job f
   const result = start("claude");
   assert.equal(result.status, 0, result.stderr);
   await until(() => (fs.statSync(path.join(home, "scans"), { throwIfNoEntry: false })?.size ?? 0) > 245);
-  assert.equal(state().installedVersion, "0.12.2");
-  assert.equal(state().prepared.installedVersion, "0.12.3");
+  assert.equal(state().installedVersion, "0.12.3");
+  assert.equal(state().prepared.installedVersion, "0.12.4");
   const closed = once(reader, "close");
   reader.stdin.end();
   await closed;
-  await until(() => state().installedVersion === "0.12.3");
+  await until(() => state().installedVersion === "0.12.4");
   assert.equal(fs.readFileSync(path.join(home, "jobs"), "utf8"), ".");
 });
 
@@ -1008,7 +1251,7 @@ fs.renameSync=(a,b)=>{
   assert.equal(snapshot(), before);
   const resumed = start(phase === "before" ? "claude" : "codex");
   assert.equal(resumed.status, 0, resumed.stderr);
-  await until(() => state().installedVersion === "0.12.3" && !state().pending);
+  await until(() => state().installedVersion === "0.12.4" && !state().pending);
   assert.equal(state().nativePending, undefined);
   assert.equal(fs.realpathSync(path.join(root, "current")), state().bundle);
   assert.equal(call(entry, "runtime-status").status, 0);

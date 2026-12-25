@@ -1,3 +1,4 @@
+import { githubGrant } from "./github.js";
 import { admitWriter, nativeIdle } from "./admission.js";
 import { digest, launcher, probe, RUNNER } from "./owner.js";
 import { isStableVersion, compareVersions } from "./version.js";
@@ -7,7 +8,7 @@ import { withVaultLock } from "../knowledge-loom/vault-lock.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { githubReleases, type ReleaseSource } from "./releases.js";
+import { GitHubReleases, type ReleaseSource } from "./releases.js";
 import { copyBundle, readAdvisories, type Advisory, fingerprint, SKILLS, validateBundle } from "./bundle.js";
 
 export interface MaintenanceOptions {
@@ -374,7 +375,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   }
   const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" &&
     state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" &&
-    options.source && validateBundle(options.source) === "0.12.2";
+    options.source && validateBundle(options.source) === "0.12.3";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root, state);
@@ -524,8 +525,10 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     if (!state.checkRequested && state.lastCheck !== undefined && now - state.lastCheck < RELEASE_INTERVAL) return report("not-due");
     state.attempt = now;
     save(stateFile, state);
-    const releases = ports.releases ?? githubReleases;
     pause = false;
+    const grant: unknown = state.bindingsHash && JSON.parse(fs.readFileSync(binding, "utf8")).github;
+    if (state.bindingsHash && digest(binding) !== state.bindingsHash) throw new Error("runtime ownership changed");
+    const releases = ports.releases ?? new GitHubReleases(options.home, grant !== undefined && grant === githubGrant(root));
     const stable = (await releases.list()).filter((release) => release.published && !release.prerelease && isStableVersion(release.version));
     let selected = state.pin ? stable.find((release) => release.version === state.pin) : stable.sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!selected) throw new Error("no matching published stable release");

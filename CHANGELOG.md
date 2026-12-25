@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.3
+
+- Optionally [authorize GitHub CLI and system curl](docs/release-maintenance.md#github-cli-and-public-requests) for release metadata on each device. Manual and background checks remain anonymous by default.
+
 ## v0.12.2
 
 - [Scope project override checks](docs/runtime-maintenance.md#project-overrides) to the registered client when host session evidence agrees. Codex can work alongside supported local Claude preferences and passive allow rules.

@@ -23,7 +23,7 @@ below. After activation check both route modes in a fresh client.
 
 ## Upgrade from 0.12.0
 
-Use a verified **0.12.2 release checkout** and its own runner even if the installed
+Use a verified **0.12.3 release checkout** and its own runner even if the installed
 route refuses to start. Keep a private backup of the entire shared installation,
 skill links, user instructions, hook settings and matching trust records, including
 ownership and modes. Use the original Node executable and Python 3.11+ with tomllib.
@@ -53,7 +53,7 @@ node "$HOME/.local/share/knowledge-loom/maintenance.cjs" runtime-status
 
 Resume an interrupted setup with the same verified source and options. Preserve any
 existing recovery marker. If its intent differs, stop and reconcile the earlier operation.
-Confirm 0.12.2, then verify four skills, both route modes and actual hook decisions in
+Confirm 0.12.3, then verify four skills, both route modes and actual hook decisions in
 each new client. Run `node --import tsx scripts/offline-runtime-smoke.ts` in a development
 checkout with both CLIs installed for a separate two-start synthetic check.
 
