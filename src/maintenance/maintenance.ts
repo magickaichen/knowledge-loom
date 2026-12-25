@@ -381,7 +381,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
   const protocolUpgrade = options.setup && options.migrate && options.nativeSetup &&
     state.installedVersion === "0.12.3" &&
     state.runnerHash === "c4ce5f223312db9e07e66753b0b37971342cebb7f8c344a7b284ca5b3b4d96f2" &&
-    options.source && validateBundle(options.source) === "0.12.4";
+    options.source && validateBundle(options.source) === "0.13.0";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch && !protocolUpgrade) throw new Error("run setup from the installed release");
     verifyTree(root, state);
@@ -416,7 +416,7 @@ async function maintainLocked(options: MaintenanceOptions, ports: MaintenancePor
     if (!options.bootstrapRunner || digest(options.bootstrapRunner) !== digest(path.join(staged, RUNNER))) throw new Error("setup runner differs from source");
     const runnerHash = probe(staged);
     const candidate = { tree: fingerprint(staged), runnerHash, advisories: [...(state.advisories ?? []), ...readAdvisories(staged)], bundle: staged, installedVersion: validateBundle(staged), fingerprints: skillHashes(staged) };
-    if (protocolUpgrade && (candidate.installedVersion !== "0.12.4" ||
+    if (protocolUpgrade && (candidate.installedVersion !== "0.13.0" ||
         fingerprint(path.join(state.bundle, "skills")) !== "5d22f5e2fd672df39d3f01c4cf8ce09e04e43135bab0f96acca55bac5e7b4ae3" ||
         fingerprint(path.join(staged, "skills")) !== "36d4f3495acff8406f9e8f7947d8cc9ebd36cee98c5b4065f6e45230cba73b3f")) {
       throw new Error("unexpected skill tree for protocol upgrade");

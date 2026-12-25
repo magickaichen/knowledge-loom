@@ -34,7 +34,7 @@ function publish(home: string, next: boolean, defect?: "missing" | "mode" | "pat
   const files: Record<string, Buffer> = {};
   const tree = [];
   const pkg = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-  const version = defect === "patch" ? "0.12.5" : next ? "9.0.0" : pkg.version;
+  const version = defect === "patch" ? "0.13.1" : next ? "9.0.0" : pkg.version;
   for (const file of ["package.json", ...["skills", "managed"].flatMap(dir =>
     fs.readdirSync(path.join(directory, dir), { recursive: true, encoding: "utf8" }).map(name => dir + "/" + name))]) {
     const source = path.join(directory, file);
@@ -65,7 +65,7 @@ global.fetch = async url => {
   return stub;
 }
 
-function simulateGh(home: string, stub: string, mode: string, version = "0.12.5") {
+function simulateGh(home: string, stub: string, mode: string, version = "0.13.1") {
   fs.mkdirSync(path.join(home, ".config/gh"), { recursive: true });
   if (mode !== "missing") fs.writeFileSync(path.join(home, ".config/gh/hosts.yml"), "", { mode: 0o600 });
   if (mode === "permissions") fs.chmodSync(path.join(home, ".config/gh/hosts.yml"), 0o666);
@@ -121,7 +121,7 @@ child.spawnSync = (file,args,opts) => {
     }
   } else if (endpoint.startsWith("git/ref/")) {
     value.object = {type:"tag",sha:tag};
-    value.url = mode === "origin" ? "https://example.org/git/refs/tags/v0.12.5" : base+"git/refs/tags/v${version}";
+    value.url = mode === "origin" ? "https://example.org/git/refs/tags/v0.13.1" : base+"git/refs/tags/v${version}";
   } else if (endpoint === "git/commits/"+revision) value.url = base+"git/commits/"+revision;
   else if (endpoint === "git/trees/"+revision+"?recursive=1") value.url = base+"git/trees/"+revision;
   if (mode === "bad" && Array.isArray(value.tree)) value.tree[0].sha = "0".repeat(40);
@@ -147,7 +147,7 @@ test("release checks select gh once and keep authenticated failures out of the p
     const stub = publish(home, true, "patch");
     simulateGh(home, stub, mode);
     Object.assign(env, { GH_TOKEN: "synthetic", GH_CONFIG_DIR: home, GH_HOST: "example.org", GH_DEBUG: "api" });
-    const result = call("-r", stub, entry, "use", "--pin", "0.12.5");
+    const result = call("-r", stub, entry, "use", "--pin", "0.13.1");
     const success = ["success", "paged", "absent", "missing"].includes(mode);
     const report = JSON.parse(result.stdout);
     assert.equal(report.status, success ? "updated" : "failed", mode + result.stdout);
@@ -1127,12 +1127,12 @@ require("node:module").syncBuiltinESMExports();
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(current(), previous);
   fs.unlinkSync(busy);
-  await until(() => state().installedVersion === "0.12.5");
+  await until(() => state().installedVersion === "0.13.1");
   assert.notEqual(current(), previous);
   assert.deepEqual(fs.readFileSync(dependency), originalBytes);
   assert.notDeepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), originalBytes);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.12.4");
-  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.12.5");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(previous, "package.json"), "utf8")).version, "0.13.0");
+  assert.equal(JSON.parse(call(entry, "runtime-status").stdout).installed.installedVersion, "0.13.1");
 });
 
 
@@ -1239,12 +1239,12 @@ test("a real reader holds admission beyond 240 retries and the same native job f
   const result = start("claude");
   assert.equal(result.status, 0, result.stderr);
   await until(() => (fs.statSync(path.join(home, "scans"), { throwIfNoEntry: false })?.size ?? 0) > 245);
-  assert.equal(state().installedVersion, "0.12.4");
-  assert.equal(state().prepared.installedVersion, "0.12.5");
+  assert.equal(state().installedVersion, "0.13.0");
+  assert.equal(state().prepared.installedVersion, "0.13.1");
   const closed = once(reader, "close");
   reader.stdin.end();
   await closed;
-  await until(() => state().installedVersion === "0.12.5");
+  await until(() => state().installedVersion === "0.13.1");
   assert.equal(fs.readFileSync(path.join(home, "jobs"), "utf8"), ".");
 });
 
@@ -1269,7 +1269,7 @@ fs.renameSync=(a,b)=>{
   assert.equal(snapshot(), before);
   const resumed = start(phase === "before" ? "claude" : "codex");
   assert.equal(resumed.status, 0, resumed.stderr);
-  await until(() => state().installedVersion === "0.12.5" && !state().pending);
+  await until(() => state().installedVersion === "0.13.1" && !state().pending);
   assert.equal(state().nativePending, undefined);
   assert.equal(fs.realpathSync(path.join(root, "current")), state().bundle);
   assert.equal(call(entry, "runtime-status").status, 0);
@@ -1341,7 +1341,7 @@ require("node:module").syncBuiltinESMExports();`);
   assert.notEqual(current(), old);
   assert.equal(fingerprint(old), before);
   const status = JSON.parse(call(entry, "runtime-status").stdout);
-  assert.equal(status.installed.installedVersion, "0.12.4");
+  assert.equal(status.installed.installedVersion, "0.13.0");
   assert.equal(status.nativeMaintenance, true);
   assert.equal(status.githubMetadata, true);
   for (const name of SKILLS) assert.equal(fingerprint(path.join(current(), "skills", name)), fingerprint(path.join(candidate, "skills", name)));

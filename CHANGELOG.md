@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.12.4
+## v0.13.0
 
 - Find prior solutions by symptom, check where they apply, and retire outdated guidance wherever readers start. Keep evidence and open commitments intact.
 - This release changes the packaged protocol. Managed installations on 0.12.3 need an [explicit upgrade](docs/runtime-maintenance.md#upgrade-from-0123). Native background checks leave the new skills staged.

@@ -23,7 +23,7 @@ and verify activation. Remove the pin before the explicit upgrade below.
 ## Upgrade from 0.12.3
 
 The protocol changed in all four skills. Native maintenance leaves this release staged.
-Use a verified v0.12.4 release checkout with the original file modes in a neutral directory.
+Use a verified v0.13.0 release checkout with the original file modes in a neutral directory.
 Match the installed directory permissions in the private source copy and use the same umask
 as the original installation. Leave installed permissions unchanged.
 Finish active work and back up the installation, links, client settings, instructions and hook

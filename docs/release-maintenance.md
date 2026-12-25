@@ -153,7 +153,7 @@ and 0.12.2 still need public API quota to stage 0.12.3. For native maintenance,
 run `use --pin 0.12.3` and allow an authorized idle startup to activate the patch.
 Verify 0.12.3 with `runtime-status` before running `use --pin none`. A failed check
 may have changed the pin. Verify the pin and respect the retry time. Follow the
-[explicit upgrade steps](runtime-maintenance.md#upgrade-from-0123) for 0.12.4.
+[explicit upgrade steps](runtime-maintenance.md#upgrade-from-0123) for 0.13.0.
 Rolling back restores the earlier runner's network behavior.
 
 ## Release trust and recovery
