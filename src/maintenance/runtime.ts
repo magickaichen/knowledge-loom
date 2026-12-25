@@ -457,7 +457,7 @@ export function previewSetup(options: RuntimeOptions) {
     hookReview: bindingSnapshot(home, changes),
     status: "preview", owner: "shared-skills", automaticMaintenance: !!options.automatic,
     githubMetadata: !!options.github,
-    ...(options.github ? { githubPermission: "System curl receives the active gh credential for GitHub release metadata on manual and separately authorized background checks." } : {}),
+    ...(options.github ? { githubPermission: "System curl receives the active gh credential for GitHub release metadata during manual checks and due checks on governed, non-read-only routes. Native background checks and supervised session exit checks each require separate enablement." } : {}),
     nativeMaintenance: !!options.native, supervised: !!options.supervised,
     runtimes: Object.fromEntries(clients(home, options.selected).map(runtime => [runtime, { version: "unknown", reload: "unknown", loadedVersion: "unknown", hookActivation: "unverified", instructionRoute: "user-level" }])),
     changes: changes.map(({ path: file, before, after }) => ({ path: file, changed: before !== after, proposed: after })),

@@ -204,7 +204,10 @@ test("GitHub metadata needs a separate installation grant and setup can revoke i
   const { home, root, entry, call, setup, current } = fixture(t);
   const enabled = () => JSON.parse(call(entry, "runtime-status").stdout).githubMetadata;
   const preview = call(runner, "setup", "--source", PACKAGE_ROOT, "--supervised", "--github-metadata");
-  assert.equal(JSON.parse(preview.stdout).githubMetadata, true);
+  const proposal = JSON.parse(preview.stdout);
+  assert.equal(proposal.githubMetadata, true);
+  assert.match(proposal.githubPermission, /manual checks and due checks on governed, non-read-only routes/);
+  assert.match(proposal.githubPermission, /Native background checks and supervised session exit checks each require separate enablement/);
   setup("--supervised");
   assert.equal(enabled(), false);
   const stub = publish(home, true, "patch");
