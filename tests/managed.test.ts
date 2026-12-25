@@ -237,6 +237,14 @@ test("GitHub metadata needs a separate installation grant and setup can revoke i
   assert.equal(current(), original);
 });
 
+function compatiblePatch(home: string, installedSource: string) {
+  const patch = path.join(home, "compatible-patch");
+  fs.cpSync(path.join(installedSource, "skills"), path.join(patch, "skills"), { recursive: true });
+  fs.cpSync(path.join(PACKAGE_ROOT, "managed"), path.join(patch, "managed"), { recursive: true });
+  fs.writeFileSync(path.join(patch, "package.json"), JSON.stringify({ version: "0.12.3" }));
+  return patch;
+}
+
 test("native 0.12.1 pins 0.12.2, unpins anonymously and uses gh on the next due startup", async t => {
   const { home, entry, root, env, call, current } = fixture(t);
   const sources: string[] = [];
@@ -278,7 +286,8 @@ require("node:module").syncBuiltinESMExports();
   };
   await activate("0.12.2", "0.12.2");
   assert.equal(state().pin, "0.12.2");
-  publish(home, false);
+  const patch = compatiblePatch(home, sources[1]!);
+  publish(home, false, undefined, patch);
   simulateGh(home, stub, "success", "0.12.3");
   fs.appendFileSync(stub, idle);
   const denied = call("-r", stub, entry, "use", "--pin", "none");
@@ -286,11 +295,11 @@ require("node:module").syncBuiltinESMExports();
   assert.equal(state().pin, undefined);
   assert.equal(state().installedVersion, "0.12.2");
   assert.ok(!fs.existsSync(path.join(home, "gh-log")));
-  publish(home, false);
+  publish(home, false, undefined, patch);
   fs.appendFileSync(stub, idle + "\nDate.now = () => " + (state().recovery.retryAt + 1) + ";");
   await activate("none", "0.12.3");
   assert.deepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), fs.readFileSync(runner));
-  const consent = call("-r", stub, runner, "setup", "--source", PACKAGE_ROOT, "--native-maintain", "--github-metadata", "--apply");
+  const consent = call("-r", stub, runner, "setup", "--source", patch, "--native-maintain", "--github-metadata", "--apply");
   assert.equal(consent.status, 0, consent.stderr);
   const checked = state().lastCheck;
   simulateGh(home, stub, "success", "0.12.3");
@@ -1019,11 +1028,20 @@ test("published 0.12.0 drift recovers through the new installer without moving c
   settings.hooks.PreToolUse.push(group("true", "Bash"), group("true", "*"));
   fs.writeFileSync(claude, JSON.stringify(settings));
   const before = [codex, claude, toml].map(file => fs.readFileSync(file, "utf8"));
-  const args = ["setup", "--source", PACKAGE_ROOT, "--migrate"];
+  const patch = compatiblePatch(home, source);
+  const args = ["setup", "--source", patch, "--migrate"];
   const review = JSON.parse(call(runner, ...args).stdout).hookReview;
   assert.equal(review.decisions[0].command, "true");
   assert.equal(call(runner, ...args, "--apply").status, 1);
   assert.equal(current(), original);
+  const protocols = SKILLS.map(name => path.join(patch, "skills", name, "references/protocol.md"));
+  const previousText = fs.readFileSync(protocols[0]!);
+  for (const file of protocols) fs.copyFileSync(path.join(PACKAGE_ROOT, "references/protocol.md"), file);
+  const changed = call(runner, ...args, "--apply", "--review", review.hash);
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /legacy recovery requires identical skills/);
+  assert.equal(current(), original);
+  for (const file of protocols) fs.writeFileSync(file, previousText);
   const folder = path.join(original, "skills/use-knowledge-vault/references");
   const mode = fs.statSync(folder).mode & 0o777;
   fs.chmodSync(folder, 0o700);
@@ -1267,7 +1285,7 @@ test("alternating admission only discards the unregistered setup copy", t => {
   assert.equal(spawnSync("tar", ["-xf", "-"], { cwd: source, input: archive.stdout }).status, 0);
   assert.equal(call(path.join(source, "managed/maintenance.cjs"), "setup", "--source", source, "--apply").status, 0);
   const previous = current();
-  const args = ["setup", "--source", PACKAGE_ROOT, "--migrate", "--wait-idle"];
+  const args = ["setup", "--source", compatiblePatch(home, source), "--migrate", "--wait-idle"];
   const hash = JSON.parse(call(runner, ...args).stdout).hookReview.hash;
   const stub = path.join(home, "alternate.cjs");
   fs.writeFileSync(stub, `

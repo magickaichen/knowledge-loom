@@ -157,11 +157,15 @@ context is lost.
    explicit user paths, and notes reached from them. Expand to other vault Markdown only while
    routed evidence remains missing. Agent/runtime implementation files, working scratch, build
    output, and held-out evaluation material are eligible only when the request targets them.
-7. Search before broad reading. Prefer filenames, indexes, links, and targeted text search. Continue
+7. For a recurring problem, search by symptom, constraint or decision as well as project name.
+   Check the conditions behind a prior solution before reusing it elsewhere. Prefer the current
+   account for action. Use history to explain decisions, test exceptions or recover earlier states.
+   Search before broad reading. Prefer filenames, indexes, links, and targeted text search. Continue
    until every triggered route's mandatory evidence is found or its absence is established.
 8. Inspect lifecycle fields such as status, updated, effective date, review date, source, and
    confidence when the configured profile uses them. Surface conflicts instead of silently choosing
-   one source.
+   one source. Check each relevant claim separately. A recent edit or a current document can
+   contain an obsolete claim. Time prompts a review. It cannot establish that a claim is false.
 9. Verify time-sensitive facts in their authoritative source when the conclusion depends on them.
 10. Return a bounded evidence packet whose citations include every source marked mandatory by a
     triggered route and every matched context-pointer note that materially constrains the answer.
@@ -269,16 +273,35 @@ Discussion alone is not a material change. Never treat read access as write auth
 
 ## Distill
 
-Capture facts, decisions, rationales, outcomes, durable preferences, responsibilities, reusable
-links, and recurring procedures when they are sourced and likely to matter again.
+A claim is a statement you can correct independently. Several can share a note. Use ordinary
+prose and links. Keep each claim with its scope, source and reason, including what would change
+the conclusion. Separate observations from interpretations, proposals and commitments.
 
-Do not capture raw transcripts, generic advice, model speculation, secrets, transient chatter,
-duplicate facts, or source-repository implementation detail that does not change a durable
-decision.
+1. Ask what someone would have to rediscover or might get wrong next time. Keep costly findings,
+   decisions and rejected alternatives, recurring responsibilities, preferences and useful methods.
+   For changing details that are easy to look up, keep only a useful lookup path. Leave temporary
+   actions in the authorized attention view. Skip chatter, raw transcripts, secrets, speculation,
+   generic advice and implementation details that do not affect a durable decision.
+2. Search by topic, aliases and source before creating a note. Assess evidence, present
+   applicability and future value separately. Multiple summaries of one source count as one
+   observation.
+   Skip repetition. Add evidence only when it changes confidence, scope or the next decision.
+3. Compare subject, time, version and environment. Split different cases. For conflicting evidence
+   in the same scope, show the disagreement and the check that would settle it. Withhold advice
+   that depends on the disputed premise. Distinguish a once-valid conclusion replaced by a change
+   from a mistaken claim that needs correction. Keep useful history with dates and a pointer to
+   the replacement. Recheck dependent advice when a premise changes.
+4. After applying a method or finishing work, ask what to do differently next time. Keep a
+   transferable lesson under the problem it solves, link the originating case and state when
+   the method fails or needs review. One case supports a scoped lesson. Mark broader inferences
+   as tentative. If nothing changes, make no knowledge edit.
+5. Within existing permissions, update the authoritative passage and reconcile affected summaries,
+   navigation and authorized focus actions. Preserve open obligations and required history.
+   Check the original entry points again. Report any stale path you cannot reconcile.
+   These steps grant no additional access, deletion, retention or priority permissions.
 
-Search for an existing note before creating one. Preserve meaning, provenance, lifecycle status,
-and links. In multi-subject vaults, require an explicit subject for personal facts and never apply
-one subject's facts to another.
+In multi-subject vaults require an explicit subject for personal facts. Never transfer one
+subject's facts to another.
 
 ### Agent-readable writing
 
