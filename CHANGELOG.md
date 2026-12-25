@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.3
+
+- [Use a trusted GitHub CLI login](docs/release-maintenance.md#github-cli-and-public-requests) for release metadata, including native startup and pin changes. Public downloads remain available without a login.
+
 ## v0.12.2
 
 - [Scope project override checks](docs/runtime-maintenance.md#project-overrides) to the registered client when host session evidence agrees. Codex can work alongside supported local Claude preferences and passive allow rules.

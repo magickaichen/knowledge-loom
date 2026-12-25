@@ -108,6 +108,29 @@ Use `use --pin VERSION` to request a published compatible release, including a d
 Use `use --pin none` to return to the newest stable release. Every activation uses a fresh
 directory, including a rollback to an earlier version. Renew governance after each switch.
 
+## GitHub CLI and public requests
+
+Starting with 0.12.3, each due check uses the active github.com account in
+`~/.config/gh` when a trusted `gh` is available. This includes background checks
+and pin changes. The installation home must match the OS account home. Loom looks
+for `gh` in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. It ignores project tools, alternate
+configuration paths and token environment variables. Keep the CLI and its default
+configuration private to trusted owners. Use a recent CLI that supports
+`gh auth status --active --hostname github.com --json hosts`.
+
+Without a supported installation or login, Loom uses public API requests. If login
+verification fails, or an authenticated request times out, hits a rate limit or returns
+invalid data, Loom retains the installed generation. Check `status` and the active CLI
+login before retrying. Archive downloads always use public HTTPS without credentials.
+
+**First upgrade.** The installed runner handles the whole check. Versions 0.12.1
+and 0.12.2 still need public API quota to stage 0.12.3. If pinned to 0.12.2,
+run `use --pin none` in an authorized window to return to the latest stable release.
+A failed check can already have cleared the pin. Respect the retry time and run
+`use` again. Native maintenance can activate a prepared compatible patch at an
+authorized idle startup. The launcher stays in place and loads the new runner on
+the next invocation. Rolling back restores the earlier runner's network behavior.
+
 ## Release trust and recovery
 
 The GitHub repository, its published stable tags, GitHub API and HTTPS transport form
@@ -115,7 +138,10 @@ the trust boundary. A tag resolves to a commit and tree. The owner compares the 
 package, runner, interface, four skill trees and optional advisories against the Git blob
 IDs and file modes from that tree. Skill scripts must be executable (100755), other
 files regular (100644). Every skill must include matching protocol and synchronization
-rules. Init and audit must agree on the managed contract schema. It rejects truncated trees and redirects. It checks the approved
+rules. Init and audit must agree on the managed contract schema. Loom rejects truncated trees.
+Public requests reject redirects. For authenticated
+metadata, Loom delegates HTTPS to GitHub CLI, requests repository ID 1313505044
+and checks the canonical repository URLs in the returned objects. It checks the approved
 interface digest before running the candidate probe. The probe must understand the current
 registrations without changing them. The build checks the distributed runner against source.
 This provides no independent signature against repository or publisher compromise.

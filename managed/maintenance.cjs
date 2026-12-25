@@ -7440,7 +7440,7 @@ function nativeIdle() {
 // src/maintenance/runner.ts
 var import_promises2 = require("node:timers/promises");
 var import_node_fs17 = __toESM(require("node:fs"), 1);
-var import_node_os7 = __toESM(require("node:os"), 1);
+var import_node_os8 = __toESM(require("node:os"), 1);
 
 // src/maintenance/owner.ts
 var import_node_fs2 = __toESM(require("node:fs"), 1);
@@ -8426,8 +8426,8 @@ function requireGovernance(vault, operation, options) {
 var import_node_fs16 = __toESM(require("node:fs"), 1);
 var import_node_crypto12 = require("node:crypto");
 var import_node_path14 = __toESM(require("node:path"), 1);
-var import_node_os6 = __toESM(require("node:os"), 1);
-var import_node_child_process11 = require("node:child_process");
+var import_node_os7 = __toESM(require("node:os"), 1);
+var import_node_child_process12 = require("node:child_process");
 
 // src/maintenance/version.ts
 function parseStableVersion(value) {
@@ -8525,12 +8525,14 @@ function readAdvisories(root2) {
 }
 
 // src/maintenance/maintenance.ts
-var import_node_child_process7 = require("node:child_process");
+var import_node_child_process8 = require("node:child_process");
 var import_node_fs11 = __toESM(require("node:fs"), 1);
 var import_node_path9 = __toESM(require("node:path"), 1);
 var import_node_crypto9 = require("node:crypto");
 
 // src/maintenance/releases.ts
+var import_node_child_process7 = require("node:child_process");
+var import_node_os4 = require("node:os");
 var import_node_fs10 = __toESM(require("node:fs"), 1);
 var import_node_path8 = __toESM(require("node:path"), 1);
 
@@ -9023,6 +9025,91 @@ function releaseMode(relative) {
   return relative.endsWith("/scripts/knowledge-loom.mjs") ? 493 : 420;
 }
 var REPOSITORY = "magickaichen/knowledge-loom";
+var API = `https://api.github.com/repos/${REPOSITORY}/`;
+function trusted(file) {
+  const info = import_node_fs10.default.lstatSync(file);
+  return (info.uid === 0 || info.uid === process.getuid?.()) && !(info.mode & 18) && (info.isDirectory() || info.isFile());
+}
+function client() {
+  for (const prefix of ["/usr", "/opt/homebrew", "/usr/local"]) {
+    const file = import_node_path8.default.join(prefix, "bin/gh");
+    if (!import_node_fs10.default.existsSync(file)) continue;
+    const binary = import_node_fs10.default.realpathSync(file);
+    if (binary !== file && !binary.startsWith(prefix + "/Cellar/gh/")) continue;
+    const info = import_node_fs10.default.statSync(binary);
+    if (!info.isFile() || !(info.mode & 73)) continue;
+    let current = binary;
+    while (current !== "/" && trusted(current)) current = import_node_path8.default.dirname(current);
+    if (current === "/") return binary;
+  }
+}
+function verifyOrigin(endpoint, value) {
+  const route2 = endpoint.split("?")[0].replace("git/ref/", "git/refs/");
+  const matches = (item) => {
+    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string") return false;
+    if (route2 !== "releases") return item.url === API + route2;
+    const prefix = API + "releases/";
+    return item.url.startsWith(prefix) && /^\d+$/.test(item.url.slice(prefix.length));
+  };
+  if (!(route2 === "releases" ? Array.isArray(value) && value.every(matches) : matches(value))) {
+    throw new Error("unsafe GitHub release origin");
+  }
+}
+function authenticatedReader(home) {
+  if (home !== (0, import_node_os4.userInfo)().homedir) return;
+  const config = import_node_path8.default.join(home, ".config/gh");
+  if (!import_node_fs10.default.existsSync(import_node_path8.default.join(config, "hosts.yml"))) return;
+  const gh = client();
+  if (!gh) return;
+  for (const file of [home, import_node_path8.default.dirname(config), config, import_node_path8.default.join(config, "hosts.yml"), import_node_path8.default.join(config, "config.yml")]) {
+    if (import_node_fs10.default.existsSync(file) && !trusted(file)) throw new Error("unsafe GitHub CLI configuration");
+  }
+  const run = (args) => {
+    const result = (0, import_node_child_process7.spawnSync)(gh, args, {
+      cwd: "/",
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3e4,
+      killSignal: "SIGKILL",
+      maxBuffer: 32 * 1024 * 1024,
+      env: {
+        HOME: home,
+        PATH: "/usr/bin:/bin",
+        GH_CONFIG_DIR: config,
+        GH_PROMPT_DISABLED: "1",
+        GH_NO_UPDATE_NOTIFIER: "1",
+        GH_NO_EXTENSION_UPDATE_NOTIFIER: "1",
+        GH_PAGER: "cat"
+      }
+    });
+    if (result.error || result.status !== 0) throw new Error("GitHub CLI " + args[0] + " failed");
+    return result.stdout;
+  };
+  const status = run([
+    "auth",
+    "status",
+    "--active",
+    "--hostname",
+    "github.com",
+    "--json",
+    "hosts",
+    "--jq",
+    'if .hosts == {} then "missing" else .hosts["github.com"][0].state end'
+  ]).trim();
+  if (status === "missing") return;
+  if (status !== "success") throw new Error("GitHub CLI authentication failed");
+  return async (endpoint) => {
+    const body = run(["api", "--hostname", "github.com", "--method", "GET", "repositories/1313505044/" + endpoint]);
+    let value;
+    try {
+      value = JSON.parse(body);
+    } catch {
+      throw new Error("invalid GitHub CLI response");
+    }
+    verifyOrigin(endpoint, value);
+    return value;
+  };
+}
 async function download(url) {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(3e4), headers: { Accept: "application/vnd.github+json" } });
   if (!response.ok) throw new Error(`release request failed: HTTP ${response.status}`);
@@ -9044,17 +9131,21 @@ async function download(url) {
   return Buffer.concat(chunks);
 }
 async function json(endpoint) {
-  return JSON.parse(Buffer.from(await download(`https://api.github.com/repos/${REPOSITORY}/${endpoint}`)).toString("utf8"));
+  return JSON.parse(Buffer.from(await download(`${API}${endpoint}`)).toString("utf8"));
 }
 function record(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid release response");
   return value;
 }
-var githubReleases = {
+var GitHubReleases = class {
+  json;
+  constructor(home) {
+    this.json = authenticatedReader(home) ?? json;
+  }
   async list() {
     const releases = [];
     for (let page = 1; page <= 10; page++) {
-      const data = await json(`releases?per_page=100&page=${page}`);
+      const data = await this.json(`releases?per_page=100&page=${page}`);
       if (!Array.isArray(data)) throw new Error("invalid release listing");
       for (const item of data) {
         const release = record(item);
@@ -9064,26 +9155,26 @@ var githubReleases = {
       if (data.length < 100) return releases;
     }
     throw new Error("release listing exceeds pagination limit");
-  },
+  }
   async resolve(release) {
-    let reference = record(await json(`git/ref/tags/v${release.version}`));
+    let reference = record(await this.json(`git/ref/tags/v${release.version}`));
     for (let depth = 0; depth < 8; depth++) {
       const object = record(reference.object);
       if (typeof object.sha !== "string" || !/^[a-f0-9]{40}$/.test(object.sha)) throw new Error("invalid release revision");
       if (object.type === "commit") return { ...release, revision: object.sha };
       if (object.type !== "tag") throw new Error("release tag does not point to a commit");
-      reference = record(await json(`git/tags/${object.sha}`));
+      reference = record(await this.json(`git/tags/${object.sha}`));
     }
     throw new Error("release tag nesting exceeds limit");
-  },
+  }
   async stage(release, destination) {
     if (!/^[a-f0-9]{40}$/.test(release.revision)) throw new Error("release must resolve to a specific revision");
     const prefix = `knowledge-loom-${release.revision}/`;
     const include = (relative) => relative === INTERFACE || relative === RUNNER || relative === "package.json" || relative === "data-integrity-advisories.json" || SKILLS.some((name) => relative.startsWith(`skills/${name}/`));
-    const commit = record(await json(`git/commits/${release.revision}`));
+    const commit = record(await this.json(`git/commits/${release.revision}`));
     const tree = record(commit.tree).sha;
     if (commit.sha !== release.revision || typeof tree !== "string" || !/^[a-f0-9]{40}$/.test(tree)) throw new Error("release tree mismatch");
-    const listing = record(await json(`git/trees/${tree}?recursive=1`));
+    const listing = record(await this.json(`git/trees/${tree}?recursive=1`));
     if (listing.sha !== tree || listing.truncated !== false || !Array.isArray(listing.tree)) throw new Error("incomplete release tree");
     const expected = /* @__PURE__ */ new Map();
     for (const item of listing.tree) {
@@ -9274,7 +9365,7 @@ async function withInstallation(options, ports, work) {
   if (options.command !== "bootstrap" && !import_node_fs11.default.existsSync(root2)) return unavailable("not-bootstrapped");
   import_node_fs11.default.mkdirSync(root2, { recursive: true });
   const lock = import_node_path9.default.join(root2, "lock.git");
-  if (!import_node_fs11.default.existsSync(import_node_path9.default.join(lock, "HEAD")) && (0, import_node_child_process7.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize installation lock");
+  if (!import_node_fs11.default.existsSync(import_node_path9.default.join(lock, "HEAD")) && (0, import_node_child_process8.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize installation lock");
   const acquired = await withVaultLock(lock, async (trackWriter) => {
     if (options.nativeSetup && !nativeIdle()) throw new Error("native clients busy or unknown");
     const exclusive = options.command === "bootstrap";
@@ -9296,7 +9387,7 @@ async function maintainLocked(options, ports, trackWriter) {
   const result = (status, version) => ({ status, installedVersion: version, loadedVersion: options.loadedVersion ?? "unknown", entryPoint });
   if (options.command === "bootstrap" && !import_node_fs11.default.existsSync(stateFile)) {
     if (!options.source || !options.targets?.length) throw new Error("bootstrap requires source and targets");
-    if ((0, import_node_child_process7.spawnSync)("python3", ["--version"], { timeout: 1e4 }).status !== 0) throw new Error("bootstrap requires Python 3 for atomic adoption");
+    if ((0, import_node_child_process8.spawnSync)("python3", ["--version"], { timeout: 1e4 }).status !== 0) throw new Error("bootstrap requires Python 3 for atomic adoption");
     const version = validateBundle(options.source);
     const links = [];
     for (const directory of options.targets) {
@@ -9416,7 +9507,7 @@ async function maintainLocked(options, ports, trackWriter) {
     save(stateFile, state);
     recovered = true;
   }
-  const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" && state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" && options.source && validateBundle(options.source) === "0.12.2";
+  const legacyPatch = options.setup && options.migrate && state.installedVersion === "0.12.0" && state.runnerHash === "a67dde74a462c110816347eeba9088c57361bd2d69db4fa5dac064fa0e5c8a17" && options.source && validateBundle(options.source) === "0.12.3";
   if (options.command === "bootstrap" && state.runnerHash) {
     if (options.setup && options.bootstrapRunner && digest(options.bootstrapRunner) !== state.runnerHash && !legacyPatch) throw new Error("run setup from the installed release");
     verifyTree(root2, state);
@@ -9564,8 +9655,8 @@ async function maintainLocked(options, ports, trackWriter) {
     if (!state.checkRequested && state.lastCheck !== void 0 && now - state.lastCheck < RELEASE_INTERVAL) return report("not-due");
     state.attempt = now;
     save(stateFile, state);
-    const releases = ports.releases ?? githubReleases;
     pause = false;
+    const releases = ports.releases ?? new GitHubReleases(options.home);
     const stable = (await releases.list()).filter((release) => release.published && !release.prerelease && isStableVersion(release.version));
     let selected = state.pin ? stable.find((release) => release.version === state.pin) : stable.sort((a, b) => compareVersions(b.version, a.version))[0];
     if (!selected) throw new Error("no matching published stable release");
@@ -9617,27 +9708,27 @@ function classifyFailure(error) {
 }
 
 // src/knowledge-loom/sync.ts
-var import_node_child_process10 = require("node:child_process");
+var import_node_child_process11 = require("node:child_process");
 var import_node_crypto11 = require("node:crypto");
 var import_node_fs15 = __toESM(require("node:fs"), 1);
-var import_node_os5 = __toESM(require("node:os"), 1);
+var import_node_os6 = __toESM(require("node:os"), 1);
 var import_node_path13 = __toESM(require("node:path"), 1);
 
 // src/knowledge-loom/access.ts
-var import_node_child_process8 = require("node:child_process");
+var import_node_child_process9 = require("node:child_process");
 var import_node_crypto10 = require("node:crypto");
 var import_node_fs12 = __toESM(require("node:fs"), 1);
-var import_node_os4 = __toESM(require("node:os"), 1);
+var import_node_os5 = __toESM(require("node:os"), 1);
 var import_node_path10 = __toESM(require("node:path"), 1);
 var DAY = 864e5;
 var RETRY = 3e5;
 function ancestor(root2, older, newer) {
-  const result = (0, import_node_child_process8.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
+  const result = (0, import_node_child_process9.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { env: localGitEnvironment(), timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare Git history");
   return result.status === 0;
 }
 function git(root2, ...args) {
-  const result = (0, import_node_child_process8.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", timeout: 1e4 });
+  const result = (0, import_node_child_process9.spawnSync)("git", ["-C", root2, ...args], { encoding: "utf8", timeout: 1e4 });
   if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
   return result.stdout.trim();
 }
@@ -9690,7 +9781,7 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
   const url = git(vault.root, "remote", "get-url", "--", remote);
   const localBranch = git(vault.root, "symbolic-ref", "--short", "HEAD");
   const key = (0, import_node_crypto10.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
-  const directory = canonicalPath(stateDir ?? import_node_path10.default.join(import_node_os4.default.homedir(), ".local", "state", "knowledge-loom"));
+  const directory = canonicalPath(stateDir ?? import_node_path10.default.join(import_node_os5.default.homedir(), ".local", "state", "knowledge-loom"));
   const common = canonicalPath(git(vault.root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (isWithin(vault.root, directory) || isWithin(common, directory)) throw new ContractError("operational state must stay outside the vault and its Git directory");
   const file = import_node_path10.default.join(directory, `${key}.json`);
@@ -9760,7 +9851,7 @@ async function refresh(vault, remote, branch, stateDir, now, statusOnly, trackWr
     else {
       if (governance) requireGovernance(latest, "access", governance);
       try {
-        git(vault.root, "-c", `core.hooksPath=${import_node_os4.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", revision);
+        git(vault.root, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", revision);
         status = "integrated";
       } catch {
         status = "behind";
@@ -9783,7 +9874,7 @@ var import_node_fs14 = __toESM(require("node:fs"), 1);
 var import_node_path12 = __toESM(require("node:path"), 1);
 
 // src/knowledge-loom/content-checks.ts
-var import_node_child_process9 = require("node:child_process");
+var import_node_child_process10 = require("node:child_process");
 var import_node_path11 = __toESM(require("node:path"), 1);
 var VALIDATION_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var ALLOWED_SEVERITIES = /* @__PURE__ */ new Set(["error", "warning", "info"]);
@@ -9916,7 +10007,7 @@ function normalizedResult(adapterId, result, vaultRoot) {
 function killProcessTree(child) {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    const killer = (0, import_node_child_process9.spawn)("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+    const killer = (0, import_node_child_process10.spawn)("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
       windowsHide: true
     });
@@ -9942,7 +10033,7 @@ function executeAdapter(executable, arguments_, { cwd, timeoutMs }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = (0, import_node_child_process9.spawn)(executable, arguments_, {
+      child = (0, import_node_child_process10.spawn)(executable, arguments_, {
         cwd,
         env: localGitEnvironment(),
         shell: false,
@@ -10385,7 +10476,7 @@ async function auditVault(vault, { registryPath: registryPath2 } = {}) {
 
 // src/knowledge-loom/sync.ts
 function git2(root2, ...args) {
-  const result = (0, import_node_child_process10.spawnSync)("git", ["--no-optional-locks", "-C", root2, ...args], { encoding: "utf8", timeout: 1e4, maxBuffer: 1024 * 1024 });
+  const result = (0, import_node_child_process11.spawnSync)("git", ["--no-optional-locks", "-C", root2, ...args], { encoding: "utf8", timeout: 1e4, maxBuffer: 1024 * 1024 });
   if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
   return result.stdout.trim();
 }
@@ -10400,7 +10491,7 @@ async function synchronizeVault(vault, options) {
   const url = git2(vault.root, "remote", "get-url", "--", remote);
   if (git2(vault.root, "remote", "get-url", "--push", "--all", "--", remote) !== url) return { status: "pending", reason: "push destination differs from the authorized inbound destination" };
   const key = (0, import_node_crypto11.createHash)("sha256").update(JSON.stringify([vault.root, localBranch, remote, url, branch])).digest("hex");
-  const directory = canonicalPath(options.stateDir ?? import_node_path13.default.join(import_node_os5.default.homedir(), ".local", "state", "knowledge-loom"));
+  const directory = canonicalPath(options.stateDir ?? import_node_path13.default.join(import_node_os6.default.homedir(), ".local", "state", "knowledge-loom"));
   const common = canonicalPath(git2(vault.root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   if (isWithin(vault.root, directory) || isWithin(common, directory)) throw new Error("operational state must stay outside the vault and its Git directory");
   const file = import_node_path13.default.join(directory, `sync-${key}.json`);
@@ -10494,7 +10585,7 @@ async function synchronizeVault(vault, options) {
       const findings2 = await auditVault(candidateVault, { registryPath: options.governance.registry });
       if (findings2.some((item) => item.severity === "error")) return save2({ status: "needs-reconciliation", validated: false, reason: "candidate audit failed", findings: findings2 });
       if (await mutate(workspace, "write-tree") !== candidateTree || git2(workspace, "diff", "--name-only") || git2(workspace, "status", "--porcelain", "--untracked-files=all") !== candidateStatus || !unchanged()) return save2({ status: "pending", reason: "checkout or candidate changed during audit" });
-      await mutate(workspace, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "commit", "-m", "Reconcile source-backed knowledge contributions");
+      await mutate(workspace, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "commit", "-m", "Reconcile source-backed knowledge contributions");
       const candidate = git2(workspace, "rev-parse", "HEAD");
       save2({ status: "pending", candidate, validated: true, validated_revision: candidate, reason: "audited candidate awaiting application" });
       if ((await run(vault.root, ["fetch", "--no-tags", "--no-write-fetch-head", "--", workspace, candidate])).code !== 0 || !unchanged()) return save2({ reason: "checkout changed before application; candidate retained" });
@@ -10504,14 +10595,14 @@ async function synchronizeVault(vault, options) {
       const latestRemote = git2(vault.root, "rev-parse", remoteRef);
       if (latestRemote !== evidence.theirs) return save2({ recovery_required: !ancestor2(vault.root, String(evidence.theirs), latestRemote), reason: "remote changed since evidence review; obtain fresh evidence before application" });
       if (!unchanged()) return save2({ reason: "checkout changed before application; candidate retained" });
-      await mutate(vault.root, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", candidate);
+      await mutate(vault.root, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", candidate);
       head = candidate;
     }
     save2({ status: "pending", head, saved: true, validated: state.validated === true && state.validated_revision === head, attempted_at: (options.now ?? Date.now)(), synchronized: false, backed_up: "not-run", committed: true });
     if (JSON.stringify(loadVault(vault.root).contract) !== JSON.stringify(vault.contract)) return save2({ reason: "authority changed; reread the contract" });
     if (upstreamProblem(vault.root, remote, branch) && localBranch === branch) {
       const settings = [[`branch.${localBranch}.remote`, remote], [`branch.${localBranch}.merge`, `refs/heads/${branch}`]];
-      const current = settings.map(([key2]) => (0, import_node_child_process10.spawnSync)("git", ["-C", vault.root, "config", "--get", key2], { encoding: "utf8" }));
+      const current = settings.map(([key2]) => (0, import_node_child_process11.spawnSync)("git", ["-C", vault.root, "config", "--get", key2], { encoding: "utf8" }));
       if (current.every((value, i2) => value.status === 1 || value.status === 0 && value.stdout.trim() === settings[i2][1])) {
         for (let i2 = 0; i2 < settings.length; i2++) if (current[i2].status === 1) await mutate(vault.root, "config", "--local", settings[i2][0], settings[i2][1]);
         save2({ repair: "restored-authorized-upstream" });
@@ -10546,7 +10637,7 @@ async function synchronizeVault(vault, options) {
         if (isUnknownRecord(record3) && typeof record3.remote_revision === "string") previous = record3.remote_revision;
       }
       if (state.recovery_required === true || previous && !ancestor2(vault.root, previous, theirs)) return save2({ status: "pending", recovery_required: true, reason: "remote history was rewritten; explicit recovery required" });
-      const commonBase = (0, import_node_child_process10.spawnSync)("git", ["-C", vault.root, "merge-base", "--all", head, theirs], { encoding: "utf8", timeout: 1e4 });
+      const commonBase = (0, import_node_child_process11.spawnSync)("git", ["-C", vault.root, "merge-base", "--all", head, theirs], { encoding: "utf8", timeout: 1e4 });
       const base = commonBase.stdout.trim();
       if (commonBase.status !== 0 || !/^[a-f0-9]{40,64}$/.test(base)) return save2({ status: "pending", recovery_required: true, reason: "no unique common ancestor; explicit recovery required" });
       const evidence = evidencePacket(vault.root, base, head, theirs);
@@ -10555,10 +10646,10 @@ async function synchronizeVault(vault, options) {
       const workspace = import_node_fs15.default.mkdtempSync(import_node_path13.default.join(directory, "reconcile-"));
       save2({ workspace, status: "pending", reason: "preparing isolated candidate" });
       if ((await run(directory, ["clone", "--no-hardlinks", "--no-checkout", "--", vault.root, workspace])).code !== 0) return save2({ reason: "could not prepare isolated candidate" });
-      await mutate(workspace, "-c", `core.hooksPath=${import_node_os5.default.devNull}`, "checkout", "--detach", head);
+      await mutate(workspace, "-c", `core.hooksPath=${import_node_os6.default.devNull}`, "checkout", "--detach", head);
       for (const field of ["user.name", "user.email"]) await mutate(workspace, "config", field, git2(vault.root, "config", "--get", field));
       if ((await run(workspace, ["fetch", "--no-tags", "--", vault.root, ref])).code !== 0) return save2({ reason: "could not copy observed revision" });
-      const merged = await run(workspace, ["-c", `core.hooksPath=${import_node_os5.default.devNull}`, "merge", "--no-commit", "--no-ff", theirs]);
+      const merged = await run(workspace, ["-c", `core.hooksPath=${import_node_os6.default.devNull}`, "merge", "--no-commit", "--no-ff", theirs]);
       if (merged.code !== 0 && !import_node_fs15.default.existsSync(import_node_path13.default.join(workspace, ".git", "MERGE_HEAD"))) return save2({ reason: "candidate merge failed; isolated work retained" });
       return save2({ status: "needs-reconciliation", reason: "review all three-way evidence for factual consistency, including textually clean merges", question: null });
     }
@@ -10567,7 +10658,7 @@ async function synchronizeVault(vault, options) {
   return locked.acquired ? locked.value : { status: "busy", reason: "another task owns the mutation lock; local work is preserved" };
 }
 function ancestor2(root2, older, newer) {
-  const result = (0, import_node_child_process10.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
+  const result = (0, import_node_child_process11.spawnSync)("git", ["-C", root2, "merge-base", "--is-ancestor", older, newer], { timeout: 1e4 });
   if (result.status !== 0 && result.status !== 1) throw new Error("could not compare history");
   return result.status === 0;
 }
@@ -10579,7 +10670,7 @@ function evidencePacket(root2, base, ours, theirs) {
   let truncated = changed.length > 16;
   const files = changed.slice(0, 16).map((file) => {
     const read = (revision) => {
-      const result = (0, import_node_child_process10.spawnSync)("git", ["-C", root2, "show", `${revision}:${file}`], { encoding: "utf8", timeout: 1e4, maxBuffer: 8192 });
+      const result = (0, import_node_child_process11.spawnSync)("git", ["-C", root2, "show", `${revision}:${file}`], { encoding: "utf8", timeout: 1e4, maxBuffer: 8192 });
       if (result.error || result.stdout.length > 2048) truncated = true;
       return result.status === 0 || result.error ? result.stdout.slice(0, 2048) : null;
     };
@@ -11057,7 +11148,7 @@ async function toolHook(input, options, ports) {
   }
 }
 async function runRuntime(command2, args, ports = {}) {
-  const options = { home: import_node_os6.default.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
+  const options = { home: import_node_os7.default.homedir(), apply: false, migrate: false, runtime: "codex", mode: "project", operation: "read-only" };
   const seen = /* @__PURE__ */ new Set();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
@@ -11138,7 +11229,7 @@ async function runRuntime(command2, args, ports = {}) {
     if (!options.apply) return setup(options);
     const lock = import_node_path14.default.join(root(options.home), "setup.git");
     import_node_fs16.default.mkdirSync(root(options.home), { recursive: true });
-    if (!import_node_fs16.default.existsSync(import_node_path14.default.join(lock, "HEAD")) && (0, import_node_child_process11.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize setup lock");
+    if (!import_node_fs16.default.existsSync(import_node_path14.default.join(lock, "HEAD")) && (0, import_node_child_process12.spawnSync)("git", ["init", "--bare", lock], { timeout: 1e4 }).status !== 0) throw new Error("cannot initialize setup lock");
     if (!options.source) throw new Error("setup requires source");
     const source = options.source;
     const locked = await withVaultLock(lock, () => withInstallation({
@@ -11172,7 +11263,7 @@ async function runRuntime(command2, args, ports = {}) {
     if (!peerRelease && process.env.KNOWLEDGE_LOOM_READ_ONLY !== "1" && !seen.has("--operation") && import_node_fs16.default.existsSync(registration) && record2(registration).native === true) {
       const installed = inspect();
       if ("skillRoot" in installed && installed.skillRoot && (installed.freshness !== "cached" || installed.preparedVersion)) {
-        const job = (0, import_node_child_process11.spawn)(process.execPath, [
+        const job = (0, import_node_child_process12.spawn)(process.execPath, [
           import_node_path14.default.resolve(installed.skillRoot, "../managed/maintenance.cjs"),
           "use",
           "--home",
@@ -11217,7 +11308,7 @@ async function main() {
     return;
   }
   if (command2 !== "bootstrap" && command2 !== "status" && command2 !== "use") throw new Error("expected bootstrap, status, or use; see --help");
-  const options = { command: command2, home: import_node_os7.default.homedir(), bootstrapRunner: process.argv[1] };
+  const options = { command: command2, home: import_node_os8.default.homedir(), bootstrapRunner: process.argv[1] };
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
