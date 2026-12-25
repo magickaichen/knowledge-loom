@@ -64,7 +64,7 @@ global.fetch = async url => {
   return stub;
 }
 
-function simulateGh(home: string, stub: string, mode: string) {
+function simulateGh(home: string, stub: string, mode: string, version = "0.12.4") {
   fs.mkdirSync(path.join(home, ".config/gh"), { recursive: true });
   fs.writeFileSync(path.join(home, ".config/gh/hosts.yml"), "");
   fs.appendFileSync(stub, `
@@ -103,10 +103,21 @@ child.spawnSync = (file,args,opts) => {
   if (mode === "network" || mode === "limit") return {status:1,stderr:"secret-marker",stdout:mode === "limit" ? "HTTP 403" : "offline"};
   if (mode === "invalid") return {status:0,stdout:"secret-marker"};
   const base = "https://api.github.com/repos/magickaichen/knowledge-loom/";
-  const value = endpoint.startsWith("git/tags/") ? {object:{type:"commit",sha:"d".repeat(40)}} : metadata(base+endpoint);
-  if (endpoint.startsWith("git/ref/")) value.object = {type:"tag",sha:"e".repeat(40)};
-  if (Array.isArray(value)) value[0].url = base+"releases/1";
-  else value.url = (mode === "origin" ? "https://example.org/" : base)+endpoint.split("?")[0].replace("git/ref/", "git/refs/");
+  const revision = "d".repeat(40), tag = "e".repeat(40);
+  const page = "releases?per_page=100&page=";
+  if (mode === "pageFailure" && endpoint === page+"2") return {status:1,stderr:"secret-marker"};
+  const value = endpoint === "git/tags/"+tag ? {url:base+"git/tags/"+tag,object:{type:"commit",sha:revision}} :
+    metadata(base+(endpoint === page+"2" ? page+"1" : endpoint));
+  if (Array.isArray(value)) {
+    value[0].url = base+"releases/1";
+    if (endpoint === page+"1" && ["paged","pageFailure"].includes(mode)) {
+      return {status:0,stdout:JSON.stringify(Array(100).fill({...value[0],draft:true}))};
+    }
+  } else if (endpoint.startsWith("git/ref/")) {
+    value.object = {type:"tag",sha:tag};
+    value.url = mode === "origin" ? "https://example.org/git/refs/tags/v0.12.4" : base+"git/refs/tags/v${version}";
+  } else if (endpoint === "git/commits/"+revision) value.url = base+"git/commits/"+revision;
+  else if (endpoint === "git/trees/"+revision+"?recursive=1") value.url = base+"git/trees/"+revision;
   if (mode === "bad" && Array.isArray(value.tree)) value.tree[0].sha = "0".repeat(40);
   return {status:0,stdout:JSON.stringify(value)};
 };
@@ -123,7 +134,7 @@ require("node:module").syncBuiltinESMExports();
 }
 
 test("release checks select gh once and keep authenticated failures out of the public fallback", t => {
-  for (const mode of ["success", "absent", "missing", "failure", "network", "timeout", "limit", "invalid", "origin", "bad"]) {
+  for (const mode of ["success", "paged", "pageFailure", "absent", "missing", "failure", "network", "timeout", "limit", "invalid", "origin", "bad"]) {
     const { home, entry, setup, current, call, env } = fixture(t);
     setup("--supervised");
     const previous = current();
@@ -131,7 +142,7 @@ test("release checks select gh once and keep authenticated failures out of the p
     simulateGh(home, stub, mode);
     Object.assign(env, { GH_TOKEN: "synthetic", GH_CONFIG_DIR: home, GH_HOST: "example.org", GH_DEBUG: "api" });
     const result = call("-r", stub, entry, "use", "--pin", "0.12.4");
-    const success = ["success", "absent", "missing"].includes(mode);
+    const success = ["success", "paged", "absent", "missing"].includes(mode);
     const report = JSON.parse(result.stdout);
     assert.equal(report.status, success ? "updated" : "failed", mode + result.stdout);
     assert.equal(current() === previous, !success);
@@ -142,6 +153,10 @@ test("release checks select gh once and keep authenticated failures out of the p
     else {
       const calls = fs.readFileSync(log, "utf8");
       assert.equal(calls.match(/^auth /gm)?.length, 1);
+      if (mode === "paged" || mode === "pageFailure") {
+        assert.match(calls, /releases[?]per_page=100&page=2/);
+        assert.equal(calls.match(/^api /gm)?.length, mode === "paged" ? 6 : 2);
+      }
       if (mode === "missing") assert.doesNotMatch(calls, /^api /m);
       if (mode === "success") assert.equal(calls.match(/^api /gm)?.length, 5);
     }
@@ -192,7 +207,7 @@ require("node:module").syncBuiltinESMExports();
   await activate("0.12.2", "0.12.2");
   assert.equal(state().pin, "0.12.2");
   publish(home, false);
-  simulateGh(home, stub, "success");
+  simulateGh(home, stub, "success", "0.12.3");
   fs.appendFileSync(stub, idle);
   const denied = call("-r", stub, entry, "use", "--pin", "none");
   assert.match(denied.stdout, /HTTP 403/);
@@ -204,12 +219,12 @@ require("node:module").syncBuiltinESMExports();
   await activate("none", "0.12.3");
   assert.deepEqual(fs.readFileSync(path.join(current(), "managed/maintenance.cjs")), fs.readFileSync(runner));
   const checked = state().lastCheck;
-  simulateGh(home, stub, "success");
+  simulateGh(home, stub, "success", "0.12.3");
   fs.appendFileSync(stub, "\nDate.now = () => " + (checked + 8 * 86400000) + ";");
   await trigger(() => state().lastCheck > checked);
   assert.equal(fs.readFileSync(path.join(home, "gh-log"), "utf8").match(/^api /gm)?.length, 5);
   publish(home, false, undefined, sources[1]!);
-  simulateGh(home, stub, "success");
+  simulateGh(home, stub, "success", "0.12.2");
   fs.appendFileSync(stub, idle + "\nDate.now = () => " + (checked + 9 * 86400000) + ";");
   await activate("0.12.2", "0.12.2");
 });
